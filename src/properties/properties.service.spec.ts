@@ -25,6 +25,7 @@ describe('PropertiesService', () => {
       deleteMany: jest.fn(),
       count: jest.fn(),
     },
+    propertyPriceHistory: { create: jest.fn() },
     propertyAgent: {
       findUnique: jest.fn(),
       findMany: jest.fn(),
@@ -183,7 +184,7 @@ describe('PropertiesService', () => {
       await service.findByOwnerId('owner-1');
       expect(prisma.property.findMany).toHaveBeenCalledWith({
         where: { ownerId: 'owner-1' },
-        orderBy: { createdAt: 'desc' },
+        orderBy: { createdAt: 'desc', id: 'desc' },
       });
     });
   });
@@ -625,6 +626,415 @@ describe('PropertiesService', () => {
         where: { propertyId: 'p1' },
         orderBy: { createdAt: 'asc' },
       });
+    });
+  });
+
+  describe('create – numeric fields and auto-geocoding', () => {
+    const addressFields = {
+      address: '1 Main St',
+      city: 'Austin',
+      state: 'TX',
+      zipCode: '73301',
+      country: 'USA',
+    };
+
+    beforeEach(() => {
+      prisma.property.findFirst.mockResolvedValue(null);
+      prisma.property.create.mockImplementation(async ({ data }: { data: unknown }) => ({
+        id: 'p1',
+        ...(data as object),
+      }));
+    });
+
+    it('converts optional lot size and HOA fee to Decimal values', async () => {
+      await service.create({ ...createDto, lotSize: 5000, hoaMonthlyFee: 120.5 } as never, 'owner-1');
+
+      const data = prisma.property.create.mock.calls[0][0].data;
+      expect(data.lotSize).toEqual(new Decimal('5000'));
+      expect(data.hoaMonthlyFee).toEqual(new Decimal('120.5'));
+    });
+
+    it('auto-geocodes when the caller omits coordinates', async () => {
+      prisma.property.findUnique.mockResolvedValue({
+        ...addressFields,
+        latitude: null,
+        longitude: null,
+      });
+      geocoding.hasAddressChanged.mockReturnValue(true);
+      geocoding.geocodeAddress.mockResolvedValue({ latitude: 30.26, longitude: -97.74 });
+
+      await service.create(
+        { ...createDto, latitude: undefined, longitude: undefined } as never,
+        'owner-1',
+      );
+
+      expect(geocoding.geocodeAddress).toHaveBeenCalledWith(
+        expect.objectContaining({ address: '1 Main St', country: 'USA' }),
+      );
+      const data = prisma.property.create.mock.calls[0][0].data;
+      expect(data.latitude).toBe(30.26);
+      expect(data.longitude).toBe(-97.74);
+    });
+
+    it('marks a property as failed to re-geocode when the provider yields nothing', async () => {
+      prisma.property.findUnique.mockResolvedValue({
+        ...addressFields,
+        latitude: null,
+        longitude: null,
+        metadata: { source: 'import' },
+      });
+      geocoding.hasAddressChanged.mockReturnValue(true);
+      geocoding.geocodeAddress.mockRejectedValue(new Error('provider unavailable'));
+
+      await expect(service.create(createDto as never, 'owner-1')).resolves.toMatchObject({
+        id: 'p1',
+      });
+      expect(prisma.property.update).toHaveBeenCalledWith({
+        where: { id: 'new' },
+        data: {
+          metadata: expect.objectContaining({
+            source: 'import',
+            regeocodingFailed: true,
+          }),
+        },
+      });
+    });
+  });
+
+  describe('update', () => {
+    const existing = {
+      id: 'p1',
+      ownerId: 'owner-1',
+      price: new Decimal('200000'),
+      address: '1 Main St',
+      city: 'Austin',
+      state: 'TX',
+      zipCode: '73301',
+      country: 'USA',
+      latitude: null as number | null,
+      longitude: null as number | null,
+      expiryDate: null,
+    };
+
+    beforeEach(() => {
+      prisma.property.findUnique.mockResolvedValue(existing);
+      prisma.property.findFirst.mockResolvedValue(null);
+      prisma.property.update.mockImplementation(async ({ data }: { data: unknown }) => ({
+        id: 'p1',
+        ...(data as object),
+      }));
+      prisma.propertyPriceHistory.create.mockResolvedValue({});
+      geocoding.hasAddressChanged.mockReturnValue(false);
+    });
+
+    it('reports an unknown id as not found', async () => {
+      prisma.property.findUnique.mockResolvedValue(null);
+
+      await expect(service.update('missing', { price: 100 } as never, 'actor-1')).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(prisma.property.update).not.toHaveBeenCalled();
+    });
+
+    it('records a price-change history entry with amount and percentage', async () => {
+      await service.update('p1', { price: 250000 } as never, 'actor-1');
+
+      expect(prisma.propertyPriceHistory.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          propertyId: 'p1',
+          oldPrice: new Decimal('200000'),
+          newPrice: new Decimal('250000'),
+          changedBy: 'actor-1',
+        }),
+      });
+      const history = prisma.propertyPriceHistory.create.mock.calls[0][0].data;
+      expect(history.changeAmount).toEqual(new Decimal('50000'));
+      expect(history.changePercentage).toBeCloseTo(25);
+    });
+
+    it('uses a zero percentage when the previous price was zero', async () => {
+      prisma.property.findUnique.mockResolvedValue({ ...existing, price: new Decimal('0') });
+
+      await service.update('p1', { price: 100000 } as never, 'actor-1');
+
+      expect(prisma.propertyPriceHistory.create.mock.calls[0][0].data.changePercentage).toBe(0);
+    });
+
+    it('does not record history when the price is unchanged', async () => {
+      await service.update('p1', { price: 200000 } as never, 'actor-1');
+      expect(prisma.propertyPriceHistory.create).not.toHaveBeenCalled();
+    });
+
+    it('converts money fields to Decimal and passes the expiry date through', async () => {
+      const expiryDate = new Date('2030-01-01T00:00:00.000Z');
+
+      await service.update(
+        'p1',
+        { squareFeet: 1200, lotSize: 4000, hoaMonthlyFee: 75, expiryDate } as never,
+        'actor-1',
+      );
+
+      const data = prisma.property.update.mock.calls[0][0].data;
+      expect(data.squareFeet).toEqual(new Decimal('1200'));
+      expect(data.lotSize).toEqual(new Decimal('4000'));
+      expect(data.hoaMonthlyFee).toEqual(new Decimal('75'));
+      expect(data.expiryDate).toBe(expiryDate);
+    });
+
+    it('rejects an address that belongs to another property', async () => {
+      prisma.property.findFirst.mockResolvedValue({ id: 'other' });
+
+      await expect(service.update('p1', { address: '2 Main St' } as never, 'actor-1')).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(prisma.property.update).not.toHaveBeenCalled();
+    });
+
+    it('honours caller-supplied coordinates and skips any address-change check', async () => {
+      await service.update('p1', { address: '2 Main St', latitude: 1, longitude: 2 } as never);
+
+      expect(geocoding.hasAddressChanged).not.toHaveBeenCalled();
+      expect(geocoding.geocodeAddress).not.toHaveBeenCalled();
+      expect(prisma.property.update.mock.calls[0][0].data).toMatchObject({
+        latitude: 1,
+        longitude: 2,
+      });
+    });
+
+    it('re-geocodes a changed address when no coordinates were stored', async () => {
+      geocoding.hasAddressChanged.mockReturnValue(true);
+      geocoding.geocodeAddress.mockResolvedValue({ latitude: 9, longitude: 8 });
+
+      await service.update('p1', { address: '2 Main St' } as never);
+
+      expect(geocoding.geocodeAddress).toHaveBeenCalledTimes(1);
+      expect(prisma.property.update.mock.calls[0][0].data).toMatchObject({
+        latitude: 9,
+        longitude: 8,
+      });
+    });
+
+    it('keeps existing coordinates when the address changed but coordinates exist', async () => {
+      prisma.property.findUnique.mockResolvedValue({
+        ...existing,
+        latitude: 30.26,
+        longitude: -97.74,
+      });
+      geocoding.hasAddressChanged.mockReturnValue(true);
+
+      await service.update('p1', { city: 'Dallas' } as never);
+
+      expect(geocoding.geocodeAddress).not.toHaveBeenCalled();
+      expect(prisma.property.update.mock.calls[0][0].data).toMatchObject({
+        latitude: 30.26,
+        longitude: -97.74,
+      });
+    });
+
+    it('invalidates the property cache after a successful update', async () => {
+      await service.update('p1', { title: 'New title' } as never, 'actor-1');
+      expect(cache.invalidateByTag).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('findAll / findAllPaginated', () => {
+    beforeEach(() => {
+      prisma.property.findMany.mockResolvedValue([]);
+      prisma.property.count.mockResolvedValue(0);
+    });
+
+    it('returns only ACTIVE, non-deleted listings with a stable default order', async () => {
+      await service.findAll();
+
+      expect(prisma.property.findMany).toHaveBeenCalledWith({
+        skip: undefined,
+        take: undefined,
+        where: { status: PropertyStatus.ACTIVE, deleted: false },
+        orderBy: { createdAt: 'desc', id: 'desc' },
+        include: expect.objectContaining({ owner: expect.any(Object), agents: expect.any(Object) }),
+      });
+    });
+
+    it('lets a caller override status but always excludes soft-deleted rows', async () => {
+      await service.findAll({ where: { status: PropertyStatus.DRAFT } });
+      expect(prisma.property.findMany.mock.calls[0][0].where).toEqual({
+        status: PropertyStatus.DRAFT,
+        deleted: false,
+      });
+    });
+
+    it('honours explicit paging and sorting', async () => {
+      await service.findAll({ skip: 5, take: 10, orderBy: { price: 'asc' } });
+      expect(prisma.property.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ skip: 5, take: 10, orderBy: { price: 'asc' } }),
+      );
+    });
+
+    it('reads rows and the total in one transaction for paginated listings', async () => {
+      prisma.$transaction.mockImplementation(
+        ([rows, count]: [Promise<unknown>, Promise<unknown>]) => Promise.all([rows, count]),
+      );
+      prisma.property.findMany.mockResolvedValue([{ id: 'p1' }]);
+      prisma.property.count.mockResolvedValue(7);
+
+      const result = await service.findAllPaginated(2, 3);
+
+      expect(prisma.property.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ skip: 3, take: 3 }),
+      );
+      expect(prisma.property.count).toHaveBeenCalledWith({
+        status: PropertyStatus.ACTIVE,
+        deleted: false,
+      });
+      expect(result).toEqual({ items: [{ id: 'p1' }], total: 7 });
+    });
+  });
+
+  describe('expireProperties', () => {
+    it('expires stale listings but leaves terminal statuses alone', async () => {
+      prisma.property.updateMany.mockResolvedValue({ count: 3 });
+
+      const result = await service.expireProperties();
+
+      const args = prisma.property.updateMany.mock.calls[0][0];
+      expect(args.where.expiryDate.lt).toBeInstanceOf(Date);
+      expect(args.where.status.notIn).toEqual([
+        PropertyStatus.SOLD,
+        PropertyStatus.RENTED,
+        PropertyStatus.ARCHIVED,
+        PropertyStatus.EXPIRED,
+      ]);
+      expect(args.data).toEqual({ status: PropertyStatus.EXPIRED });
+      expect(result).toEqual({ updatedCount: 3 });
+    });
+  });
+
+  describe('bulkExportProperties', () => {
+    it('shapes rows with flattened owner/agent data and numeric money fields', async () => {
+      prisma.property.findMany.mockResolvedValue([
+        {
+          id: 'p1',
+          title: 'Loft',
+          address: '1 Main St',
+          city: 'Austin',
+          state: 'TX',
+          zipCode: '73301',
+          price: new Decimal('250000'),
+          propertyType: 'APARTMENT',
+          bedrooms: 2,
+          bathrooms: 1,
+          squareFeet: new Decimal('900'),
+          lotSize: null,
+          yearBuilt: 2010,
+          hoaName: 'HOA',
+          hoaMonthlyFee: new Decimal('100'),
+          hoaAmenities: ['pool'],
+          hoaContactInfo: 'hoa@example.com',
+          status: PropertyStatus.ACTIVE,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ownerId: 'owner-1',
+          owner: {
+            email: 'owner@example.com',
+            firstName: 'Jane',
+            lastName: 'Doe',
+            phone: '555-0100',
+          },
+          agents: [
+            {
+              agentId: 'a1',
+              commissionRate: new Decimal('0.03'),
+              contactEmail: null,
+              contactPhone: null,
+              agent: {
+                firstName: 'Ann',
+                lastName: 'Lee',
+                email: 'ann@example.com',
+                phone: '555-0200',
+              },
+            },
+          ],
+        },
+      ]);
+
+      const result = await service.bulkExportProperties(['p1'], 'Loft');
+
+      expect(prisma.property.findMany.mock.calls[0][0].where).toEqual({
+        id: { in: ['p1'] },
+        title: { contains: 'Loft', mode: 'insensitive' },
+      });
+      expect(result.total).toBe(1);
+      expect(result.data[0]).toMatchObject({
+        price: 250000,
+        hoaMonthlyFee: 100,
+        ownerEmail: 'owner@example.com',
+        ownerName: 'Jane Doe',
+        ownerPhone: '555-0100',
+        agents: [
+          {
+            agentId: 'a1',
+            name: 'Ann Lee',
+            email: 'ann@example.com',
+            phone: '555-0200',
+            commissionRate: 0.03,
+          },
+        ],
+      });
+    });
+  });
+
+  describe('ownership checks', () => {
+    it('reports an unknown property when listing agents', async () => {
+      prisma.property.findUnique.mockResolvedValue(null);
+      await expect(service.getAgents('missing')).rejects.toThrow(NotFoundException);
+      expect(prisma.propertyAgent.findMany).not.toHaveBeenCalled();
+    });
+
+    it('lets the owner assign an agent (admin is not the only caller)', async () => {
+      prisma.property.findUnique.mockResolvedValue({ id: 'p1', ownerId: 'owner-1' });
+      prisma.user.findUnique.mockResolvedValue({ id: 'a1', role: 'AGENT' });
+      prisma.propertyAgent.findUnique.mockResolvedValue(null);
+      prisma.propertyAgent.create.mockResolvedValue({ id: 'pa1' });
+
+      await expect(
+        service.assignAgent('p1', { agentId: 'a1' } as never, user(UserRole.USER, 'owner-1')),
+      ).resolves.toMatchObject({ id: 'pa1' });
+    });
+
+    it('forbids a stranger from updating or removing an agent assignment', async () => {
+      prisma.property.findUnique.mockResolvedValue({ id: 'p1', ownerId: 'owner-1' });
+      prisma.propertyAgent.findUnique.mockResolvedValue({ id: 'pa1' });
+      const stranger = user(UserRole.USER, 'stranger');
+
+      await expect(
+        service.updateAgentAssignment('p1', 'a1', {} as never, stranger),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(service.removeAgentAssignment('p1', 'a1', stranger)).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(prisma.propertyAgent.update).not.toHaveBeenCalled();
+      expect(prisma.propertyAgent.delete).not.toHaveBeenCalled();
+    });
+
+    it('lets an admin update and remove an existing agent assignment', async () => {
+      prisma.property.findUnique.mockResolvedValue({ id: 'p1', ownerId: 'owner-1' });
+      prisma.propertyAgent.findUnique.mockResolvedValue({ id: 'pa1' });
+      prisma.propertyAgent.update.mockResolvedValue({ id: 'pa1' });
+      prisma.propertyAgent.delete.mockResolvedValue({ id: 'pa1' });
+
+      await service.updateAgentAssignment(
+        'p1',
+        'a1',
+        { commissionRate: 0.05, contactEmail: 'a@example.com' } as never,
+        user(UserRole.ADMIN, 'admin-1'),
+      );
+      const data = prisma.propertyAgent.update.mock.calls[0][0].data;
+      expect(data.commissionRate).toEqual(new Decimal('0.05'));
+      expect(data.contactEmail).toBe('a@example.com');
+
+      await expect(
+        service.removeAgentAssignment('p1', 'a1', user(UserRole.ADMIN, 'admin-1')),
+      ).resolves.toMatchObject({ id: 'pa1' });
     });
   });
 });
