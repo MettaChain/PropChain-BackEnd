@@ -154,5 +154,173 @@ describe('SearchService', () => {
       expect(result).toEqual(['popular']);
       expect(analyticsService.getPopularSearches).toHaveBeenCalled();
     });
+
+    it('extracts query text from aggregated popular-search rows', async () => {
+      jest.spyOn(analyticsService, 'getPopularSearches').mockResolvedValueOnce([
+        { query: '3 bedroom house', count: 145, trend: 'up' },
+        { query: 'condo for sale', count: 76, trend: 'down' },
+      ]);
+
+      const result = await service.getPopularSearches();
+
+      expect(result).toEqual(['3 bedroom house', 'condo for sale']);
+    });
+
+    it('keeps plain string entries untouched', async () => {
+      jest
+        .spyOn(analyticsService, 'getPopularSearches')
+        .mockResolvedValueOnce(['plain-query' as never]);
+
+      expect(await service.getPopularSearches()).toEqual(['plain-query']);
+    });
+  });
+
+  // ── Query construction, facets, autocomplete and analytics metadata ───────
+  describe('searchProperties query construction', () => {
+    it('builds an insensitive text-search OR clause before applying filters', async () => {
+      jest
+        .spyOn(filtersService, 'applyFilters')
+        .mockImplementation(async (whereClause) => whereClause);
+
+      await service.searchProperties('user-1', { query: 'loft', filters: { city: 'Austin' } });
+
+      expect(filtersService.applyFilters).toHaveBeenCalledWith(
+        expect.objectContaining({
+          OR: [
+            { title: { contains: 'loft', mode: 'insensitive' } },
+            { description: { contains: 'loft', mode: 'insensitive' } },
+            { address: { contains: 'loft', mode: 'insensitive' } },
+            { city: { contains: 'loft', mode: 'insensitive' } },
+            { state: { contains: 'loft', mode: 'insensitive' } },
+          ],
+        }),
+        { city: 'Austin' },
+      );
+    });
+
+    it('forwards the geographic criteria unchanged to the geographic service', async () => {
+      const geographic = {
+        type: 'radius' as const,
+        coordinates: [
+          [30.04, -97.12],
+          [30.05, -97.11],
+        ],
+        radius: 5000,
+      };
+
+      await service.searchProperties('user-1', { geographic });
+
+      expect(geographicService.applyGeographicFilter).toHaveBeenCalledWith({}, geographic);
+    });
+
+    it('passes the text-search clause into the geographic filter when both are present', async () => {
+      jest
+        .spyOn(geographicService, 'applyGeographicFilter')
+        .mockImplementation(async (whereClause) => whereClause);
+
+      await service.searchProperties('user-1', {
+        query: 'townhouse',
+        geographic: { type: 'polygon', coordinates: [[0, 0], [1, 0], [1, 1]] },
+      });
+
+      const passedWhere = (geographicService.applyGeographicFilter as jest.Mock).mock.calls[0][0];
+      expect(passedWhere.OR).toHaveLength(5);
+      expect(passedWhere.OR[0]).toEqual({ title: { contains: 'townhouse', mode: 'insensitive' } });
+    });
+
+    it('does not apply geographic or advanced filters when they are absent', async () => {
+      await service.searchProperties('user-1', { query: 'house' });
+
+      expect(geographicService.applyGeographicFilter).not.toHaveBeenCalled();
+      expect(filtersService.applyFilters).not.toHaveBeenCalled();
+    });
+
+    it('builds facets for the configured fields and returns them', async () => {
+      const facets = { city: [{ value: 'Austin', count: 2 }] };
+      jest.spyOn(facetsService, 'buildFacets').mockResolvedValueOnce(facets as never);
+
+      const result = await service.searchProperties('user-1', {});
+
+      expect(facetsService.buildFacets).toHaveBeenCalledWith([], [
+        'propertyType',
+        'status',
+        'city',
+        'state',
+        'bedrooms',
+        'bathrooms',
+      ]);
+      expect(result.facets).toEqual(facets);
+    });
+
+    it('requests autocomplete suggestions with an empty string when no query is supplied', async () => {
+      jest
+        .spyOn(autocompleteService, 'getSuggestions')
+        .mockResolvedValueOnce(['fallback-suggestion'] as never);
+
+      const result = await service.searchProperties('user-1', {});
+
+      expect(autocompleteService.getSuggestions).toHaveBeenCalledWith('');
+      expect(result.suggestions).toEqual(['fallback-suggestion']);
+    });
+
+    it('returns cursor metadata but no next cursor for an empty result set', async () => {
+      const cursor = Buffer.from('2024-01-01T00:00:00.000Z').toString('base64');
+
+      const result = await service.searchProperties('user-1', {
+        pagination: { cursor, limit: 5 },
+        sort: { field: 'price', order: 'asc' },
+      });
+
+      expect(result.items).toEqual([]);
+      expect(result.total).toBe(0);
+      expect(result.previousCursor).toBe(cursor);
+      expect(result.nextCursor).toBeNull();
+    });
+
+    it('leaves both cursors null when no cursor is supplied', async () => {
+      const result = await service.searchProperties('user-1', {});
+
+      expect(result.previousCursor).toBeNull();
+      expect(result.nextCursor).toBeNull();
+    });
+
+    it('reports the recorded queryId and a non-negative elapsed time', async () => {
+      const result = await service.searchProperties('user-1', { query: 'test' });
+
+      expect(result.analytics?.queryId).toBe('query-id-1');
+      expect(result.analytics?.took).toBeGreaterThanOrEqual(0);
+    });
+
+    it('records the analytics error and rethrows when a downstream service fails', async () => {
+      const failure = new Error('facets service unavailable');
+      jest.spyOn(facetsService, 'buildFacets').mockRejectedValueOnce(failure);
+
+      await expect(service.searchProperties('user-1', { query: 'test' })).rejects.toThrow(
+        'facets service unavailable',
+      );
+      expect(analyticsService.recordSearchError).toHaveBeenCalledWith('query-id-1', failure);
+    });
+
+    it('records an analytics error when autocomplete fails', async () => {
+      const failure = new Error('autocomplete unavailable');
+      jest.spyOn(autocompleteService, 'getSuggestions').mockRejectedValueOnce(failure);
+
+      await expect(service.searchProperties('user-1', {})).rejects.toThrow(failure);
+      expect(analyticsService.recordSearchError).toHaveBeenCalledWith('query-id-1', failure);
+    });
+  });
+
+  describe('analytics delegation edge cases', () => {
+    it('requests analytics without a userId when none is supplied', async () => {
+      await service.getSearchAnalytics();
+
+      expect(analyticsService.getAnalytics).toHaveBeenCalledWith(undefined);
+    });
+
+    it('passes an empty query straight through to autocomplete', async () => {
+      await service.getSuggestions('');
+
+      expect(autocompleteService.getSuggestions).toHaveBeenCalledWith('');
+    });
   });
 });
