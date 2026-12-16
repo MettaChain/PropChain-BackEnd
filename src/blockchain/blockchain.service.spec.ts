@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, InternalServerErrorException } from '@nestjs/common';
 import { BlockchainService } from './blockchain.service';
 import { PrismaService } from '../database/prisma.service';
 import {
@@ -8,6 +8,7 @@ import {
   BlockchainNetwork,
   VerifyBlockchainTransactionDto,
 } from './dto/blockchain.dto';
+import { BlockchainErrorClassifier } from './errors/blockchain-error';
 
 describe('BlockchainService', () => {
   let service: BlockchainService;
@@ -55,6 +56,7 @@ describe('BlockchainService', () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     jest.clearAllMocks();
   });
 
@@ -393,6 +395,244 @@ describe('BlockchainService', () => {
       const network = service.getCurrentNetwork();
 
       expect(network).toBe(BlockchainNetwork.SEPOLIA);
+    });
+  });
+
+  describe('mocked chain recording', () => {
+    const validDto: RecordTransactionOnBlockchainDto = {
+      transactionId: 'tx-123',
+      propertyId: 'prop-456',
+      buyerAddress: '0x1234567890123456789012345678901234567890',
+      sellerAddress: '0x0987654321098765432109876543210987654321',
+      amount: 1000,
+    };
+
+    let contractCall: jest.SpyInstance;
+
+    beforeEach(() => {
+      mockPrismaService.transaction.findUnique.mockResolvedValue({
+        id: 'tx-123',
+        status: 'COMPLETED',
+      });
+      mockPrismaService.transaction.update.mockResolvedValue({ id: 'tx-123' });
+      mockPrismaService.transactionHistory.create.mockResolvedValue({});
+      contractCall = jest
+        .spyOn(service as any, 'simulateSmartContractCall')
+        .mockResolvedValue('0xsigned-tx-hash');
+    });
+
+    it('records the signed tx hash, DB fields and audit entry from the mocked chain call', async () => {
+      const result = await service.recordTransactionOnBlockchain(validDto);
+
+      expect(contractCall).toHaveBeenCalledTimes(1);
+      expect(result.transactionHash).toBe('0xsigned-tx-hash');
+      expect(result.blockchainHash).toMatch(/^0x[a-f0-9]{64}$/);
+      expect(result.status).toBe('pending');
+      expect(result.blockNumber).toBe(0);
+      expect(result.contractAddress).toBe('0x1234567890123456789012345678901234567890');
+      expect(result.explorerUrl).toContain('/tx/0xsigned-tx-hash');
+
+      expect(mockPrismaService.transaction.update).toHaveBeenCalledWith({
+        where: { id: 'tx-123' },
+        data: {
+          blockchainHash: result.blockchainHash,
+          contractAddress: '0x1234567890123456789012345678901234567890',
+        },
+      });
+      expect(mockPrismaService.transactionHistory.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            transactionId: 'tx-123',
+            metadata: expect.objectContaining({
+              action: 'record',
+              transactionHash: '0xsigned-tx-hash',
+              status: 'pending',
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('verifies a cached transaction recorded in this session without a new chain lookup', async () => {
+      const recorded = await service.recordTransactionOnBlockchain(validDto);
+
+      const result = await service.verifyBlockchainTransaction({
+        transactionHash: recorded.transactionHash,
+      });
+
+      expect(result.transactionHash).toBe('0xsigned-tx-hash');
+      expect(result.status).toBe('pending');
+      expect(result.verified).toBe(false);
+      expect(result.confirmations).toBe(0);
+      expect(mockPrismaService.transactionHistory.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            metadata: expect.objectContaining({ action: 'verify-cached', verified: true }),
+          }),
+        }),
+      );
+    });
+
+    it('retries a retryable chain error and succeeds on the second attempt', async () => {
+      const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+      jest.spyOn(global, 'setTimeout').mockImplementation(((fn: () => void) => {
+        fn();
+        return 0 as unknown as NodeJS.Timeout;
+      }) as any);
+
+      contractCall
+        .mockRejectedValueOnce(new Error('network error'))
+        .mockResolvedValueOnce('0xretried-hash');
+
+      const result = await service.recordTransactionOnBlockchain(validDto);
+
+      expect(contractCall).toHaveBeenCalledTimes(2);
+      expect(result.transactionHash).toBe('0xretried-hash');
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('attempt 1/3'),
+      );
+    });
+
+    it('maps a non-retryable chain error to a generic InternalServerErrorException without retrying', async () => {
+      contractCall.mockRejectedValue(new Error('insufficient funds'));
+      const actionable = jest.spyOn(BlockchainErrorClassifier, 'getActionableMessage');
+
+      await expect(service.recordTransactionOnBlockchain(validDto)).rejects.toThrow(
+        'Failed to record transaction on blockchain',
+      );
+
+      expect(contractCall).toHaveBeenCalledTimes(1);
+      expect(actionable).toHaveBeenCalledTimes(1);
+      expect(actionable).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'insufficient funds' }),
+      );
+      expect(actionable.mock.results[0].value).toBe(
+        'Transaction failed permanently: insufficient funds. Please review the error and correct your input.',
+      );
+    });
+
+    it('exhausts retries for a retryable error and redacts node URLs from the mapped message', async () => {
+      jest.spyOn(global, 'setTimeout').mockImplementation(((fn: () => void) => {
+        fn();
+        return 0 as unknown as NodeJS.Timeout;
+      }) as any);
+      contractCall.mockRejectedValue(
+        new Error('timeout calling https://secret.node.example/v3/key'),
+      );
+      const actionable = jest.spyOn(BlockchainErrorClassifier, 'getActionableMessage');
+
+      await expect(service.recordTransactionOnBlockchain(validDto)).rejects.toThrow(
+        InternalServerErrorException,
+      );
+
+      expect(contractCall).toHaveBeenCalledTimes(3);
+      expect(actionable).toHaveBeenCalledTimes(3);
+      expect(actionable.mock.results[2].value).toMatch(
+        /^Transaction failed temporarily: timeout calling <REDACTED_URL>\. Please try again\.$/,
+      );
+      expect(actionable.mock.results[2].value).not.toContain('secret.node.example');
+    });
+
+    it('maps an unexpected persistence error to a generic InternalServerErrorException', async () => {
+      mockPrismaService.transaction.findUnique.mockRejectedValue(new Error('db offline'));
+
+      await expect(service.recordTransactionOnBlockchain(validDto)).rejects.toThrow(
+        'Failed to record transaction on blockchain',
+      );
+    });
+
+    it('records locally with a local explorer link and audit entry when disabled', async () => {
+      const disabledConfig = {
+        get: jest.fn((key: string, defaultValue?: unknown) => {
+          const config: Record<string, unknown> = {
+            BLOCKCHAIN_ENABLED: 'false',
+            BLOCKCHAIN_NETWORK: BlockchainNetwork.SEPOLIA,
+            BLOCKCHAIN_RPC_URL: 'https://sepolia.infura.io/v3/test',
+          };
+          return config[key] ?? defaultValue;
+        }),
+      };
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          BlockchainService,
+          { provide: ConfigService, useValue: disabledConfig },
+          { provide: PrismaService, useValue: mockPrismaService },
+        ],
+      }).compile();
+      const disabledService = module.get<BlockchainService>(BlockchainService);
+
+      const result = await disabledService.recordTransactionOnBlockchain(validDto);
+
+      expect(result.status).toBe('confirmed');
+      expect(result.contractAddress).toBe('local');
+      expect(result.explorerUrl).toMatch(/^local:\/\/transaction\/0x[a-f0-9]{64}$/);
+      expect(mockPrismaService.transaction.update).toHaveBeenCalledWith({
+        where: { id: 'tx-123' },
+        data: { blockchainHash: result.blockchainHash },
+      });
+      expect(mockPrismaService.transactionHistory.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            metadata: expect.objectContaining({ action: 'record-local', status: 'confirmed' }),
+          }),
+        }),
+      );
+      expect(contractCall).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('mocked RPC calls', () => {
+    it('updates provider health from a mocked block-number and gas-price response', async () => {
+      const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
+        ok: true,
+        json: async () => ({ result: '0x10' }),
+      } as any);
+
+      await service.checkRpcHealth();
+
+      const summary = await service.getRpcHealthSummary();
+      expect(fetchMock).toHaveBeenCalled();
+      expect(summary.providers[0].isHealthy).toBe(true);
+      expect(summary.providers[0].consecutiveFailures).toBe(0);
+      expect(summary.providers[0].latencyMs).not.toBeNull();
+      expect(summary.lastCheckAt).toBeInstanceOf(Date);
+    });
+
+    it('computes low/medium/high gas prices from the active provider', async () => {
+      jest.spyOn(global, 'fetch').mockResolvedValue({
+        ok: true,
+        json: async () => ({ result: '0x3b9aca00' }),
+      } as any);
+
+      const gas = await service.getGasPrice();
+
+      expect(gas.low).toBe('0.80 gwei');
+      expect(gas.medium).toBe('1.00 gwei');
+      expect(gas.high).toBe('1.50 gwei');
+      expect(gas.timestamp).toBeInstanceOf(Date);
+    });
+
+    it('falls back to N/A gas prices when the active provider is unhealthy', async () => {
+      const fetchMock = jest.spyOn(global, 'fetch');
+      (service as any).rpcProviders[0].isHealthy = false;
+
+      const gas = await service.getGasPrice();
+
+      expect(gas).toMatchObject({ low: 'N/A', medium: 'N/A', high: 'N/A' });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('reports all providers degraded in the health summary after consecutive failures', async () => {
+      (service as any).rpcProviders[0].consecutiveFailures = 3;
+      (service as any).rpcProviders[0].isHealthy = false;
+
+      const summary = await service.getRpcHealthSummary();
+
+      expect(summary.providers[0]).toMatchObject({
+        isHealthy: false,
+        consecutiveFailures: 3,
+      });
+      expect(summary.network).toBe(BlockchainNetwork.SEPOLIA);
     });
   });
 });

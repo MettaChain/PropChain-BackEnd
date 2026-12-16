@@ -33,10 +33,12 @@ describe('TransactionsService', () => {
     user: {
       findUnique: jest.fn(),
     },
+    $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(mockPrismaService)),
   };
 
   const mockBlockchainService = {
     isValidAddress: jest.fn().mockReturnValue(true),
+    generateBlockchainHash: jest.fn().mockReturnValue('0xauto-generated-hash'),
     recordTransactionOnBlockchain: jest.fn(),
     verifyBlockchainTransaction: jest.fn(),
     getBlockchainStats: jest.fn(),
@@ -93,6 +95,8 @@ describe('TransactionsService', () => {
     property: { id: 'prop-1', title: 'Test', address: '123 Main' },
   };
 
+  const originalBlockchainEnabled = process.env.BLOCKCHAIN_ENABLED;
+
   beforeEach(async () => {
     jest.clearAllMocks();
 
@@ -111,6 +115,14 @@ describe('TransactionsService', () => {
 
     service = module.get<TransactionsService>(TransactionsService);
     prisma = module.get<PrismaService>(PrismaService);
+  });
+
+  afterEach(() => {
+    if (originalBlockchainEnabled === undefined) {
+      delete process.env.BLOCKCHAIN_ENABLED;
+    } else {
+      process.env.BLOCKCHAIN_ENABLED = originalBlockchainEnabled;
+    }
   });
 
   it('should be defined', () => {
@@ -580,6 +592,347 @@ describe('TransactionsService', () => {
           }),
         }),
       );
+    });
+  });
+
+  describe('create recording details', () => {
+    const createDto = {
+      propertyId: 'prop-1',
+      buyerId: 'user-1',
+      sellerId: 'user-2',
+      amount: 250000,
+      type: TransactionTypeDto.SALE,
+      notes: 'subject to inspection',
+    };
+
+    beforeEach(() => {
+      process.env.BLOCKCHAIN_ENABLED = 'false';
+      mockBlockchainService.generateBlockchainHash.mockReturnValue('0xauto-generated-hash');
+      mockPrismaService.property.findUnique.mockResolvedValue({ id: 'prop-1' });
+      mockPrismaService.user.findUnique.mockResolvedValue({ id: 'user-1', phone: null });
+      mockPrismaService.transaction.create.mockResolvedValue({
+        ...mockTransaction,
+        id: 't-new',
+        amount: createDto.amount,
+        notes: createDto.notes,
+        feeBreakdown: { platformFee: 2500, agentCommission: 5000 },
+      });
+      mockTransactionFeesService.calculateFees.mockReturnValue({
+        platformFee: 2500,
+        agentCommission: 5000,
+      });
+    });
+
+    it('records a PENDING transaction with the computed fee breakdown and notes', async () => {
+      const result = await service.create(createDto as any);
+
+      expect(prisma.transaction.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            propertyId: 'prop-1',
+            buyerId: 'user-1',
+            sellerId: 'user-2',
+            amount: 250000,
+            type: 'SALE',
+            status: 'PENDING',
+            notes: 'subject to inspection',
+            feeBreakdown: { platformFee: 2500, agentCommission: 5000 },
+          }),
+        }),
+      );
+      expect(mockTransactionFeesService.calculateFees).toHaveBeenCalledWith(250000);
+      expect(mockCommissionsService.createCommissionsForTransaction).toHaveBeenCalledWith('t-new');
+      expect(result.status).toBe('PENDING');
+      expect(result.feeBreakdown).toEqual({ platformFee: 2500, agentCommission: 5000 });
+    });
+
+    it('auto-records a blockchain hash and persists it when blockchain is enabled', async () => {
+      process.env.BLOCKCHAIN_ENABLED = 'true';
+      mockPrismaService.user.findUnique
+        .mockResolvedValueOnce({ id: 'user-1', phone: '+15550000001' })
+        .mockResolvedValueOnce({ id: 'user-2', phone: '+15550000002' });
+      mockPrismaService.transaction.update.mockResolvedValue({
+        ...mockTransaction,
+        id: 't-new',
+        blockchainHash: '0xauto-generated-hash',
+      });
+
+      await service.create(createDto as any);
+
+      expect(mockBlockchainService.generateBlockchainHash).toHaveBeenCalledWith({
+        transactionId: 't-new',
+        propertyId: 'prop-1',
+        buyerAddress: '+15550000001',
+        sellerAddress: '+15550000002',
+        amount: 250000,
+      });
+      expect(prisma.transaction.update).toHaveBeenCalledWith({
+        where: { id: 't-new' },
+        data: { blockchainHash: '0xauto-generated-hash' },
+      });
+    });
+
+    it('uses the zero-address fallback when a party has no phone', async () => {
+      process.env.BLOCKCHAIN_ENABLED = 'true';
+      mockPrismaService.transaction.update.mockResolvedValue({ ...mockTransaction });
+
+      await service.create(createDto as any);
+
+      expect(mockBlockchainService.generateBlockchainHash).toHaveBeenCalledWith(
+        expect.objectContaining({
+          buyerAddress: '0x0000000000000000000000000000000000000000',
+          sellerAddress: '0x0000000000000000000000000000000000000000',
+        }),
+      );
+    });
+
+    it('never fails the create request when blockchain hashing throws', async () => {
+      process.env.BLOCKCHAIN_ENABLED = 'true';
+      mockBlockchainService.generateBlockchainHash.mockImplementation(() => {
+        throw new Error('rpc unavailable');
+      });
+
+      await expect(service.create(createDto as any)).resolves.toMatchObject({ id: 't-new' });
+      expect(prisma.transaction.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('invalid references on create', () => {
+    it('rejects when the seller does not exist', async () => {
+      mockPrismaService.property.findUnique.mockResolvedValue({ id: 'prop-1' });
+      mockPrismaService.user.findUnique
+        .mockResolvedValueOnce({ id: 'user-1', phone: null })
+        .mockResolvedValueOnce(null);
+
+      await expect(
+        service.create({
+          propertyId: 'prop-1',
+          buyerId: 'user-1',
+          sellerId: 'ghost',
+          amount: 100000,
+          type: TransactionTypeDto.SALE,
+        } as any),
+      ).rejects.toThrow('Seller not found');
+
+      expect(prisma.transaction.create).not.toHaveBeenCalled();
+    });
+
+    it('createTransaction rejects an unknown property', async () => {
+      mockPrismaService.property.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.createTransaction(
+          {
+            propertyId: 'ghost',
+            buyerId: 'user-1',
+            sellerId: 'user-2',
+            amount: 100000,
+            type: 'SALE',
+          },
+          { sub: 'admin-1', email: 'a@test.com', role: 'ADMIN', type: 'access' },
+        ),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('createTransaction rejects an unknown buyer', async () => {
+      mockPrismaService.property.findUnique.mockResolvedValue({ id: 'prop-1' });
+      mockPrismaService.user.findUnique.mockResolvedValueOnce(null);
+
+      await expect(
+        service.createTransaction(
+          {
+            propertyId: 'prop-1',
+            buyerId: 'ghost',
+            sellerId: 'user-2',
+            amount: 100000,
+            type: 'SALE',
+          },
+          { sub: 'admin-1', email: 'a@test.com', role: 'ADMIN', type: 'access' },
+        ),
+      ).rejects.toThrow('Buyer not found');
+    });
+
+    it('createTaxStrategySuggestion rejects a missing transaction', async () => {
+      mockPrismaService.transaction.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.createTaxStrategySuggestion(
+          'ghost',
+          { strategyType: '1031' },
+          { sub: 'admin-1', email: 'a@test.com', role: 'ADMIN', type: 'access' },
+        ),
+      ).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('status transition constraints', () => {
+    beforeEach(() => {
+      mockPrismaService.transaction.update.mockImplementation(
+        async ({ data }: { data: Record<string, unknown> }) => ({ ...mockTransaction, ...data }),
+      );
+    });
+
+    it('allows PENDING -> COMPLETED and audits, notifies commissions and the timeline', async () => {
+      mockPrismaService.transaction.findUnique.mockResolvedValue(mockTransaction);
+
+      const result = await service.updateTransactionStatus('t-1', 'COMPLETED', 'admin-1');
+
+      expect(result.status).toBe('COMPLETED');
+      expect(mockAuditService.log).toHaveBeenCalledWith(
+        't-1',
+        'COMPLETED',
+        { status: 'PENDING' },
+        { status: 'COMPLETED' },
+        { actorId: 'admin-1' },
+      );
+      expect(mockCommissionsService.updateCommissionsStatus).toHaveBeenCalledWith(
+        't-1',
+        'COMPLETED',
+      );
+      expect(mockTimelineService.addStageEvent).toHaveBeenCalledWith('t-1', 'COMPLETED');
+    });
+
+    it('allows PENDING -> CANCELLED', async () => {
+      mockPrismaService.transaction.findUnique.mockResolvedValue(mockTransaction);
+
+      await expect(service.updateTransactionStatus('t-1', 'CANCELLED')).resolves.toMatchObject({
+        status: 'CANCELLED',
+      });
+      expect(mockAuditService.log).toHaveBeenCalled();
+    });
+
+    it('allows a no-op transition to the same status', async () => {
+      mockPrismaService.transaction.findUnique.mockResolvedValue({
+        ...mockTransaction,
+        status: 'COMPLETED',
+      });
+
+      await expect(service.updateTransactionStatus('t-1', 'COMPLETED')).resolves.toMatchObject({
+        status: 'COMPLETED',
+      });
+      expect(prisma.transaction.update).toHaveBeenCalled();
+    });
+
+    it('rejects CANCELLED -> COMPLETED', async () => {
+      mockPrismaService.transaction.findUnique.mockResolvedValue({
+        ...mockTransaction,
+        status: 'CANCELLED',
+      });
+
+      await expect(service.updateTransactionStatus('t-1', 'COMPLETED')).rejects.toThrow(
+        'Invalid status transition from "CANCELLED" to "COMPLETED"',
+      );
+      expect(prisma.transaction.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects PENDING -> FAILED as an unsupported status', async () => {
+      mockPrismaService.transaction.findUnique.mockResolvedValue(mockTransaction);
+
+      await expect(service.updateTransactionStatus('t-1', 'FAILED')).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(prisma.transaction.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects FAILED through the generic update path', async () => {
+      mockPrismaService.transaction.findUnique.mockResolvedValue(mockTransaction);
+
+      await expect(service.update('t-1', { status: 'FAILED' as any })).rejects.toThrow(
+        'FAILED is not a supported transaction status',
+      );
+      expect(prisma.transaction.update).not.toHaveBeenCalled();
+    });
+
+    it('requires escrow to be RELEASED before completing via update', async () => {
+      mockPrismaService.transaction.findUnique.mockResolvedValue({
+        ...mockTransaction,
+        escrowStatus: 'HELD',
+      });
+
+      await expect(
+        service.update('t-1', { status: TransactionStatusDto.COMPLETED }),
+      ).rejects.toThrow('Escrow must be RELEASED before completing transaction');
+      expect(prisma.transaction.update).not.toHaveBeenCalled();
+    });
+
+    it('allows completing via update once escrow is RELEASED', async () => {
+      mockPrismaService.transaction.findUnique.mockResolvedValue({
+        ...mockTransaction,
+        escrowStatus: 'RELEASED',
+      });
+
+      await expect(
+        service.update('t-1', { status: TransactionStatusDto.COMPLETED }),
+      ).resolves.toMatchObject({ status: 'COMPLETED' });
+    });
+  });
+
+  describe('blockchain reference handling', () => {
+    beforeEach(() => {
+      mockBlockchainService.isValidAddress.mockReturnValue(true);
+    });
+
+    it('falls back to placeholder wallet addresses and still records when addresses are invalid', async () => {
+      mockPrismaService.transaction.findUnique.mockResolvedValue(mockTransaction);
+      mockBlockchainService.isValidAddress.mockReturnValue(false);
+      mockBlockchainService.recordTransactionOnBlockchain.mockResolvedValue({
+        blockchainHash: '0xabc123',
+        contractAddress: '0xcontract',
+      });
+      mockPrismaService.transaction.update.mockResolvedValue({
+        ...mockTransaction,
+        blockchainHash: '0xabc123',
+      });
+
+      await service.recordOnBlockchain('t-1', {} as any);
+
+      expect(mockBlockchainService.recordTransactionOnBlockchain).toHaveBeenCalledWith(
+        expect.objectContaining({
+          buyerAddress: '0xuser-1',
+          sellerAddress: '0xuser-2',
+        }),
+      );
+    });
+
+    it('marks a transaction COMPLETED and updates commissions when verification succeeds', async () => {
+      mockPrismaService.transaction.findUnique.mockResolvedValue({
+        ...mockTransaction,
+        blockchainHash: '0xabc123',
+      });
+      mockBlockchainService.verifyBlockchainTransaction.mockResolvedValue({
+        verified: true,
+        status: 'success',
+      });
+      mockPrismaService.transaction.update.mockResolvedValue({
+        ...mockTransaction,
+        status: 'COMPLETED',
+      });
+
+      await service.verifyOnBlockchain('t-1');
+
+      expect(prisma.transaction.update).toHaveBeenCalledWith({
+        where: { id: 't-1' },
+        data: { status: 'COMPLETED' },
+      });
+      expect(mockCommissionsService.updateCommissionsStatus).toHaveBeenCalledWith(
+        't-1',
+        'COMPLETED',
+      );
+    });
+
+    it('does not change status when verification is unsuccessful', async () => {
+      mockPrismaService.transaction.findUnique.mockResolvedValue({
+        ...mockTransaction,
+        blockchainHash: '0xabc123',
+      });
+      mockBlockchainService.verifyBlockchainTransaction.mockResolvedValue({
+        verified: false,
+        status: 'pending',
+      });
+
+      await service.verifyOnBlockchain('t-1');
+
+      expect(prisma.transaction.update).not.toHaveBeenCalled();
     });
   });
 });
