@@ -330,4 +330,353 @@ describe('CommissionsService', () => {
       expect(result).toEqual({ earned: 0, pending: 0, completedCount: 0, pendingCount: 0 });
     });
   });
+
+  describe('additional coverage (#1656)', () => {
+    const adminUser: any = {
+      sub: 'admin-1',
+      email: 'admin@test.com',
+      role: 'ADMIN',
+      tier: 'FREE',
+      type: 'access',
+    };
+    const agentUser: any = {
+      sub: 'agent-1',
+      email: 'agent1@test.com',
+      role: 'AGENT',
+      tier: 'FREE',
+      type: 'access',
+    };
+
+    describe('createCommissionsForTransaction edge cases', () => {
+      it('logs and returns without writing when the transaction does not exist', async () => {
+        mockPrismaService.transaction.findUnique.mockResolvedValue(null);
+
+        await expect(service.createCommissionsForTransaction('missing')).resolves.toBeUndefined();
+
+        expect(mockPrismaService.commission.findMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.commission.createMany).not.toHaveBeenCalled();
+      });
+
+      it('does nothing when the transaction has no property object', async () => {
+        mockPrismaService.transaction.findUnique.mockResolvedValue({
+          id: 'tx-1',
+          amount: new Decimal('1000'),
+          status: 'PENDING',
+          propertyId: 'prop-1',
+          property: null,
+        });
+
+        await service.createCommissionsForTransaction('tx-1');
+
+        expect(mockPrismaService.commission.findMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.commission.createMany).not.toHaveBeenCalled();
+      });
+
+      it('swallows a database failure instead of rejecting', async () => {
+        mockPrismaService.transaction.findUnique.mockRejectedValue(new Error('db down'));
+
+        await expect(service.createCommissionsForTransaction('tx-1')).resolves.toBeUndefined();
+        expect(mockPrismaService.commission.createMany).not.toHaveBeenCalled();
+      });
+
+      it('builds one existing-record lookup with agentId IN and a select', async () => {
+        mockPrismaService.transaction.findUnique.mockResolvedValue({
+          id: 'tx-lookup',
+          amount: new Decimal('1000'),
+          status: 'PENDING',
+          propertyId: 'prop-1',
+          property: {
+            agents: [
+              { agentId: 'agent-1', commissionRate: new Decimal('0.01') },
+              { agentId: 'agent-2', commissionRate: new Decimal('0.01') },
+            ],
+          },
+        });
+        mockPrismaService.commission.findMany.mockResolvedValue([]);
+
+        await service.createCommissionsForTransaction('tx-lookup');
+
+        expect(mockPrismaService.commission.findMany).toHaveBeenCalledWith({
+          where: { transactionId: 'tx-lookup', agentId: { in: ['agent-1', 'agent-2'] } },
+          select: { agentId: true },
+        });
+      });
+
+      it('computes exact Decimal amounts for a fractional three-way split', async () => {
+        const transactionAmount = new Decimal('300');
+        mockPrismaService.transaction.findUnique.mockResolvedValue({
+          id: 'tx-split',
+          amount: transactionAmount,
+          status: 'COMPLETED',
+          propertyId: 'prop-split',
+          property: {
+            agents: [
+              { agentId: 'agent-1', commissionRate: new Decimal('0.33') },
+              { agentId: 'agent-2', commissionRate: new Decimal('0.33') },
+              { agentId: 'agent-3', commissionRate: new Decimal('0.34') },
+            ],
+          },
+        });
+        mockPrismaService.commission.findMany.mockResolvedValue([]);
+
+        await service.createCommissionsForTransaction('tx-split');
+
+        const { data } = mockPrismaService.commission.createMany.mock.calls[0][0];
+        expect(data.map((row: any) => row.amount.toString())).toEqual(['99', '99', '102']);
+        expect(
+          data
+            .reduce((sum: Decimal, row: any) => sum.plus(row.amount), new Decimal(0))
+            .toString(),
+        ).toBe('300');
+        expect(data.map((row: any) => row.rate.toString())).toEqual(['0.33', '0.33', '0.34']);
+        expect(data.every((row: any) => row.status === 'COMPLETED')).toBe(true);
+      });
+
+      it('still creates a record with a zero amount for a zero commission rate', async () => {
+        mockPrismaService.transaction.findUnique.mockResolvedValue({
+          id: 'tx-zero',
+          amount: new Decimal('5000'),
+          status: 'PENDING',
+          propertyId: 'prop-1',
+          property: { agents: [{ agentId: 'agent-1', commissionRate: new Decimal('0') }] },
+        });
+        mockPrismaService.commission.findMany.mockResolvedValue([]);
+
+        await service.createCommissionsForTransaction('tx-zero');
+
+        const { data } = mockPrismaService.commission.createMany.mock.calls[0][0];
+        expect(data).toHaveLength(1);
+        expect(data[0].amount.toString()).toBe('0');
+      });
+    });
+
+    describe('updateCommissionsStatus edge cases', () => {
+      it('maps CANCELLED through unchanged', async () => {
+        mockPrismaService.commission.updateMany.mockResolvedValue({ count: 1 });
+
+        await service.updateCommissionsStatus('tx-1', 'CANCELLED');
+
+        expect(mockPrismaService.commission.updateMany).toHaveBeenCalledWith({
+          where: { transactionId: 'tx-1' },
+          data: { status: 'CANCELLED' },
+        });
+      });
+
+      it.each(['DRAFT', 'completed', '', undefined])(
+        'maps the unknown status %p to PENDING',
+        async (status) => {
+          mockPrismaService.commission.updateMany.mockResolvedValue({ count: 0 });
+
+          await service.updateCommissionsStatus('tx-1', status as string);
+
+          expect(mockPrismaService.commission.updateMany).toHaveBeenCalledWith({
+            where: { transactionId: 'tx-1' },
+            data: { status: 'PENDING' },
+          });
+        },
+      );
+
+      it('swallows an update failure instead of rejecting', async () => {
+        mockPrismaService.commission.updateMany.mockRejectedValue(new Error('update failed'));
+
+        await expect(service.updateCommissionsStatus('tx-1', 'COMPLETED')).resolves.toBeUndefined();
+      });
+    });
+
+    describe('findAll edge cases', () => {
+      it('applies default pagination and the mandatory agent filter', async () => {
+        mockPrismaService.commission.findMany.mockResolvedValue([]);
+        mockPrismaService.commission.count.mockResolvedValue(0);
+
+        const result = await service.findAll({}, agentUser);
+
+        expect(mockPrismaService.commission.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({ skip: 0, take: 20, where: { agentId: 'agent-1' } }),
+        );
+        expect(result).toEqual({ total: 0, page: 1, limit: 20, items: [] });
+      });
+
+      it('derives skip from the requested page and limit', async () => {
+        mockPrismaService.commission.findMany.mockResolvedValue([]);
+        mockPrismaService.commission.count.mockResolvedValue(0);
+
+        await service.findAll({ page: 3, limit: 10 }, adminUser);
+
+        expect(mockPrismaService.commission.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({ skip: 20, take: 10 }),
+        );
+      });
+
+      it('applies all optional filters for a non-agent caller', async () => {
+        mockPrismaService.commission.findMany.mockResolvedValue([]);
+        mockPrismaService.commission.count.mockResolvedValue(0);
+
+        await service.findAll(
+          {
+            agentId: 'agent-9',
+            propertyId: 'prop-1',
+            transactionId: 'tx-1',
+            status: 'COMPLETED' as any,
+          },
+          adminUser,
+        );
+
+        expect(mockPrismaService.commission.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: {
+              agentId: 'agent-9',
+              propertyId: 'prop-1',
+              transactionId: 'tx-1',
+              status: 'COMPLETED',
+            },
+          }),
+        );
+        expect(mockPrismaService.commission.count).toHaveBeenCalledWith({
+          agentId: 'agent-9',
+          propertyId: 'prop-1',
+          transactionId: 'tx-1',
+          status: 'COMPLETED',
+        });
+      });
+
+      it('ignores a query.agentId attempt by an AGENT to see another agent', async () => {
+        mockPrismaService.commission.findMany.mockResolvedValue([]);
+        mockPrismaService.commission.count.mockResolvedValue(0);
+
+        await service.findAll({ agentId: 'agent-9' }, agentUser);
+
+        expect(mockPrismaService.commission.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { agentId: 'agent-1' } }),
+        );
+      });
+
+      it('converts Decimal amounts and rates to numbers in the returned items', async () => {
+        mockPrismaService.commission.findMany.mockResolvedValue([
+          {
+            id: 'c-1',
+            amount: new Decimal('2500.5'),
+            rate: new Decimal('0.025'),
+            agent: { id: 'agent-1', firstName: 'A', lastName: 'B', email: 'a@test.com' },
+            property: { id: 'prop-1', title: 'P', address: 'A' },
+            transaction: { id: 'tx-1', amount: new Decimal('100020'), status: 'COMPLETED' },
+          },
+        ]);
+        mockPrismaService.commission.count.mockResolvedValue(1);
+
+        const result = await service.findAll({}, adminUser);
+
+        expect(result.total).toBe(1);
+        expect(result.items[0].amount).toBe(2500.5);
+        expect(result.items[0].rate).toBe(0.025);
+        expect(result.items[0].transaction.amount).toBe(100020);
+        expect(typeof result.items[0].amount).toBe('number');
+      });
+    });
+
+    describe('findOne edge cases', () => {
+      const record = {
+        id: 'c-1',
+        agentId: 'agent-1',
+        amount: new Decimal('1000'),
+        rate: new Decimal('0.02'),
+        property: { id: 'prop-1', price: new Decimal('200000') },
+        transaction: { id: 'tx-1', amount: new Decimal('50000') },
+      };
+
+      it('lets an admin view any agent record and converts Decimals to numbers', async () => {
+        mockPrismaService.commission.findUnique.mockResolvedValue(record);
+
+        const result = await service.findOne('c-1', adminUser);
+
+        expect(result.amount).toBe(1000);
+        expect(result.rate).toBe(0.02);
+        expect(result.property.price).toBe(200000);
+        expect(result.transaction.amount).toBe(50000);
+      });
+
+      it('lets an agent view their own record', async () => {
+        mockPrismaService.commission.findUnique.mockResolvedValue(record);
+
+        await expect(service.findOne('c-1', agentUser)).resolves.toEqual(
+          expect.objectContaining({ id: 'c-1', agentId: 'agent-1' }),
+        );
+      });
+
+      it('throws NotFound when the record does not exist', async () => {
+        mockPrismaService.commission.findUnique.mockResolvedValue(null);
+
+        await expect(service.findOne('missing', adminUser)).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+      });
+    });
+
+    describe('getStats edge cases', () => {
+      it('defaults missing status buckets to zero for an admin', async () => {
+        mockPrismaService.commission.groupBy
+          .mockResolvedValueOnce([
+            { status: 'COMPLETED', _sum: { amount: new Decimal('10') }, _count: { _all: 1 } },
+          ])
+          .mockResolvedValueOnce([]);
+
+        const result = await service.getStats(adminUser);
+
+        expect(result).toEqual({
+          totalEarned: 10,
+          totalPending: 0,
+          totalCancelled: 0,
+          completedCount: 1,
+          pendingCount: 0,
+          agentStats: [],
+        });
+        expect(mockPrismaService.user.findMany).not.toHaveBeenCalled();
+      });
+
+      it('does not count CANCELLED agent groups as earned or pending', async () => {
+        mockPrismaService.commission.groupBy
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([
+            { agentId: 'agent-1', status: 'CANCELLED', _sum: { amount: new Decimal('500') } },
+          ]);
+        mockPrismaService.user.findMany.mockResolvedValue([
+          { id: 'agent-1', firstName: 'Agent', lastName: 'One', email: 'a1@test.com' },
+        ]);
+
+        const result = await service.getStats(adminUser);
+
+        expect(result.agentStats).toEqual([
+          { agentId: 'agent-1', name: 'Agent One', email: 'a1@test.com', earned: 0, pending: 0 },
+        ]);
+      });
+
+      it('uses empty name and email when the agent row is missing from the lookup', async () => {
+        mockPrismaService.commission.groupBy
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([
+            { agentId: 'ghost', status: 'COMPLETED', _sum: { amount: new Decimal('12') } },
+          ]);
+        mockPrismaService.user.findMany.mockResolvedValue([]);
+
+        const result = await service.getStats(adminUser);
+
+        expect(result.agentStats).toEqual([
+          { agentId: 'ghost', name: '', email: '', earned: 12, pending: 0 },
+        ]);
+      });
+
+      it('uses the agent-specific grouped path for any non-ADMIN role', async () => {
+        mockPrismaService.commission.groupBy.mockResolvedValueOnce([
+          { status: 'PENDING', _sum: { amount: new Decimal('7') }, _count: { _all: 2 } },
+        ]);
+
+        const result = await service.getStats({ ...agentUser, role: 'USER' as any });
+
+        expect(result).toEqual({ earned: 0, pending: 7, completedCount: 0, pendingCount: 2 });
+        expect(mockPrismaService.commission.groupBy).toHaveBeenCalledTimes(1);
+        expect(mockPrismaService.commission.groupBy).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { agentId: 'agent-1' } }),
+        );
+      });
+    });
+  });
 });
