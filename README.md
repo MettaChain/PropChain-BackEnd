@@ -89,17 +89,47 @@ POST /auth/password-reset/reset
 - npm >= 10.0.0
 - Redis >= 6 (cache, WebSocket presence, BullMQ queues)
 
-## 🛠️ Installation
+## 🛠️ Local Setup (Quickstart)
+
+### 1) Install dependencies
 
 ```bash
-# Install dependencies
 npm install
-
-# Copy environment file
-cp .env.example .env
-
-# Set up your database URL in .env file
 ```
+
+### 2) Configure environment
+
+```bash
+cp .env.example .env
+```
+
+Set at least these required values in `.env`:
+
+- `DATABASE_URL` (PostgreSQL connection string)
+- `JWT_SECRET` (>= 32 chars)
+- `JWT_REFRESH_SECRET` (>= 32 chars)
+- `REDIS_HOST` / `REDIS_PORT` (and `REDIS_PASSWORD` if your Redis requires auth)
+
+Common local defaults (match `.env.example` / docker-compose):
+
+```env
+DATABASE_URL=postgresql://propchain:propchain@localhost:5432/propchain
+REDIS_HOST=localhost
+REDIS_PORT=6379
+PORT=3000
+```
+
+### 3) Start PostgreSQL and Redis
+
+Option A (local services): run PostgreSQL 14+ and Redis 6+ locally and ensure they match your `.env`.
+
+Option B (Docker infra only):
+
+```bash
+docker compose up -d postgres redis pgbouncer
+```
+
+If you use PgBouncer locally, point `DATABASE_URL` to port `6432` (see `docker-compose.yml`).
 
 ## 🐳 Docker Workflow (#1175)
 
@@ -216,6 +246,21 @@ npm run build
 npm run start:prod
 ```
 
+### Verified quickstart path (local)
+
+```bash
+npm install
+cp .env.example .env
+# set DATABASE_URL, JWT_SECRET, JWT_REFRESH_SECRET, REDIS_*
+docker compose up -d postgres redis pgbouncer   # optional but recommended
+npm run db:generate
+npm run migrate
+npm run start:dev
+curl -fsSL http://localhost:3000/healthz
+```
+
+If the app fails to boot, confirm Postgres/Redis are reachable and JWT secrets are at least 32 characters.
+
 ## 🧪 Testing
 
 Jest picks up every `*.spec.ts` file under `src/` and `test/` (`jest.config.js`).
@@ -298,6 +343,17 @@ docs/                       # Guides & runbooks
 ```
 
 ## 🧩 Modules
+
+### API module map (key domains)
+
+| Domain | Module(s) | Base route(s) | Purpose |
+| --- | --- | --- | --- |
+| Auth & users | `src/auth`, `src/users` | `/api/auth`, `/api/users` | Registration/login, JWT refresh, password reset, 2FA, API keys, RBAC/user profile |
+| Properties | `src/properties` | `/api/properties`, `/v1/properties` | Property CRUD/listing management, media/amenities/search-facing property operations |
+| Transactions | `src/transactions` | `/api/transactions` | Transaction lifecycle, milestones, documents, audit/tax-strategy related flows |
+| Payments | `src/payments` | `/api/payments` | Payment intents/processing and payment status APIs |
+| Blockchain | `src/blockchain` | `/api/blockchain` | On-chain recording/verification, explorer links, RPC health/gas status |
+| Supporting domains | `src/search`, `src/notifications`, `src/fraud`, `src/documents`, `src/health` | `/api/search`, `/api/notifications`, `/api/fraud`, `/api/documents`, `/healthz` | Discovery, messaging, risk controls, files, and ops probes |
 
 Status: ✅ imported by `AppModule` (directly or transitively) · ⚠️ code exists but the module is **not imported anywhere**, so its routes and jobs are inactive.
 
@@ -484,6 +540,8 @@ Tax strategy suggestions are informational only and are not legal or tax advice.
 ## 🤝 Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines, branch naming conventions, PR expectations, and local test/lint instructions.
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes and changelog policy.
 
 1. Fork the repository
 2. Create your feature branch (`git checkout -b feature/amazing-feature`)
