@@ -1,17 +1,22 @@
 import { ExceptionFilter, Catch, ArgumentsHost, HttpException, Logger } from '@nestjs/common';
-import { Request, Response } from 'express';
+import { Response } from 'express';
 import { I18nService, SupportedLanguage } from '../../i18n/i18n.service';
-import { buildErrorResponse, extractTraceId } from '../contracts/error-response';
+import { buildErrorResponse, ErrorCode, extractTraceId } from '../contracts/error-response';
+import {
+  devOnlyStack,
+  FilterRequest,
+  resolveRequestLanguage,
+  resolveRequestPath,
+  translateLabelIfKey,
+} from './filter-utils';
 
 type ExceptionResponseObject = {
-  message?: string | string[];
+  message?: unknown;
   error?: string;
+  code?: ErrorCode;
+  details?: unknown;
   errors?: Record<string, unknown> | unknown[];
 };
-
-interface AuthenticatedUserShape {
-  languagePreference?: string | null;
-}
 
 @Catch(HttpException)
 export class HttpExceptionFilter implements ExceptionFilter {
@@ -22,83 +27,63 @@ export class HttpExceptionFilter implements ExceptionFilter {
   catch(exception: HttpException, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
-    const request = ctx.getRequest<Request & { user?: AuthenticatedUserShape }>();
+    const request = ctx.getRequest<FilterRequest>();
 
     const status = exception.getStatus();
     const exceptionResponse = exception.getResponse();
+    const path = resolveRequestPath(request);
 
-    const language = this.resolveLanguage(request);
+    const language = resolveRequestLanguage(this.i18n, request);
     const fallbackMessage = this.i18n.tFor(`http.${status}`, language);
-    const { message, errors } = this.extract(exceptionResponse, fallbackMessage, language);
+    const { message, details, code } = this.extract(exceptionResponse, fallbackMessage, language);
 
     this.logger.error(
-      `HTTP Exception: ${status} - ${message} - ${request.url} - Stack: ${exception.stack}`,
+      `HTTP Exception: ${status} - ${message} - ${path} - Stack: ${exception.stack}`,
     );
 
     response.status(status).json(
       buildErrorResponse({
         statusCode: status,
+        code,
         message,
-        details: errors,
+        details,
         traceId: extractTraceId(request),
-        path: request.url,
+        path,
         language,
         legacy: {
           // Legacy alias kept for existing consumers.
-          errors,
-          stack: process.env.NODE_ENV === 'development' ? exception.stack : undefined,
+          errors: details,
+          stack: devOnlyStack(exception),
         },
       }),
     );
-  }
-
-  private resolveLanguage(request: Request & { user?: AuthenticatedUserShape }): SupportedLanguage {
-    const explicitOverride =
-      typeof request.headers['x-language'] === 'string'
-        ? (request.headers['x-language'] as string)
-        : undefined;
-    const fromHeader =
-      typeof request.headers['accept-language'] === 'string'
-        ? (request.headers['accept-language'] as string)
-        : undefined;
-
-    return this.i18n.resolveLanguage({
-      userPreference: request.user?.languagePreference ?? explicitOverride ?? null,
-      acceptLanguageHeader: fromHeader,
-    });
   }
 
   private extract(
     exceptionResponse: string | ExceptionResponseObject,
     fallback: string,
     language: SupportedLanguage,
-  ): { message: string; errors: ExceptionResponseObject['errors'] } {
+  ): { message: string; details: unknown; code?: ErrorCode } {
     if (typeof exceptionResponse === 'string') {
-      return { message: this.translateLabel(exceptionResponse, language), errors: undefined };
+      return {
+        message: translateLabelIfKey(this.i18n, exceptionResponse, language),
+        details: undefined,
+      };
     }
 
     const rawMessage = exceptionResponse.message ?? fallback;
-    const errors = exceptionResponse.errors;
+    const details = exceptionResponse.details ?? exceptionResponse.errors;
+    const code = typeof exceptionResponse.code === 'string' ? exceptionResponse.code : undefined;
 
     let translated: string;
     if (Array.isArray(rawMessage)) {
       translated = rawMessage
-        .map((entry) => this.translateLabel(String(entry), language))
+        .map((entry) => translateLabelIfKey(this.i18n, String(entry), language))
         .join('; ');
     } else {
-      translated = this.translateLabel(String(rawMessage), language);
+      translated = translateLabelIfKey(this.i18n, String(rawMessage), language);
     }
 
-    return { message: translated, errors };
-  }
-
-  private translateLabel(label: string, language: SupportedLanguage): string {
-    if (/^[a-z]+(\.[a-z_]+)+$/i.test(label) && label !== language) {
-      const resolved = this.i18n.tFor(label, language);
-      if (resolved !== label) {
-        return resolved;
-      }
-    }
-    return label;
+    return { message: translated, details, code };
   }
 }

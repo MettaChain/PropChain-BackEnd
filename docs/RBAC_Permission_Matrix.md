@@ -140,13 +140,13 @@ This document provides a comprehensive overview of role-based access control (RB
 
 ### Verification Documents Endpoints
 
-| Endpoint                                    | Method | USER | AGENT | ADMIN | Description                                  |
-| ------------------------------------------- | ------ | ---- | ----- | ----- | -------------------------------------------- |
-| `/users/verification-documents`             | POST   | ✅   | ✅    | ✅    | Upload verification document                 |
-| `/users/verification-documents`             | GET    | ✅   | ✅    | ✅    | List own verification documents              |
-| `/admin/verification-documents`             | GET    | ❌   | ❌    | ✅    | List all verification documents (Admin only) |
-| `/admin/verification-documents/:id/approve` | POST   | ❌   | ❌    | ✅    | Approve verification document (Admin only)   |
-| `/admin/verification-documents/:id/reject`  | POST   | ❌   | ❌    | ✅    | Reject verification document (Admin only)    |
+| Endpoint                                   | Method | USER | AGENT | ADMIN | Description                                  |
+| ------------------------------------------ | ------ | ---- | ----- | ----- | -------------------------------------------- |
+| `/users/verification-documents`            | POST   | ✅   | ✅    | ✅    | Upload verification document                 |
+| `/users/verification-documents`            | GET    | ✅   | ✅    | ✅    | List own verification documents              |
+| `/admin/verification-documents`            | GET    | ❌   | ❌    | ✅    | List all verification documents (Admin only) |
+| `/admin/verification-documents/:id`        | GET    | ❌   | ❌    | ✅    | Get verification document (Admin only)       |
+| `/admin/verification-documents/:id/review` | PUT    | ❌   | ❌    | ✅    | Review verification document (Admin only)    |
 
 ### User Preferences Endpoints
 
@@ -162,11 +162,48 @@ This document provides a comprehensive overview of role-based access control (RB
 | `/users/activity-logs` | GET    | ✅   | ✅    | ✅    | Get own activity logs              |
 | `/admin/activity-logs` | GET    | ❌   | ❌    | ✅    | Get all activity logs (Admin only) |
 
+### Content Management Endpoints
+
+| Endpoint               | Method | Public | USER | AGENT | ADMIN | Description                           |
+| ---------------------- | ------ | ------ | ---- | ----- | ----- | ------------------------------------- |
+| `/content/pages/:slug` | GET    | ✅     | ✅   | ✅    | ✅    | Read CMS page                         |
+| `/content/pages/:slug` | POST   | ❌     | ❌   | ❌    | ✅    | Update CMS page (Admin only)          |
+| `/content/banners`     | GET    | ✅     | ✅   | ✅    | ✅    | List site banners                     |
+| `/content/banners`     | POST   | ❌     | ❌   | ❌    | ✅    | Create site banner (Admin only)       |
+| `/content/faqs`        | GET    | ✅     | ✅   | ✅    | ✅    | List FAQs                             |
+| `/content/faqs`        | POST   | ❌     | ❌   | ❌    | ✅    | Create FAQ entry (Admin only)         |
+| `/content/legal/:type` | GET    | ✅     | ✅   | ✅    | ✅    | Read legal document                   |
+| `/content/legal/:type` | POST   | ❌     | ❌   | ❌    | ✅    | Update legal document (Admin only)    |
+
+### Support Tickets, Integrations, Open House & Blockchain Endpoints
+
+| Endpoint                                        | Method | USER | AGENT | ADMIN | Description                                      |
+| ----------------------------------------------- | ------ | ---- | ----- | ----- | ------------------------------------------------ |
+| `/support-tickets`                              | POST   | ✅   | ✅    | ✅    | Create support ticket                            |
+| `/support-tickets/my`                           | GET    | ✅   | ✅    | ✅    | List own support tickets                         |
+| `/support-tickets`                              | GET    | ❌   | ✅    | ✅    | List all support tickets (Agent/Admin)           |
+| `/support-tickets/assigned`                     | GET    | ❌   | ✅    | ✅    | List assigned tickets (Agent/Admin)              |
+| `/support-tickets/unassigned`                   | GET    | ❌   | ✅    | ✅    | List unassigned tickets (Agent/Admin)            |
+| `/support-tickets/:id/assign`                   | PATCH  | ❌   | ✅    | ✅    | Assign support ticket (Agent/Admin)              |
+| `/integrations/payments/:transactionId/refund`  | POST   | ❌   | ❌    | ✅    | Refund integration payment (Admin only)          |
+| `/integrations/crm/contacts`                    | POST   | ❌   | ✅    | ✅    | Create CRM contact (Agent/Admin)                 |
+| `/integrations/crm/contacts/:id`                | GET    | ❌   | ✅    | ✅    | Read CRM contact (Agent/Admin)                   |
+| `/open-house`                                   | POST   | ❌   | ✅    | ✅    | Create open house event (Agent/Admin)            |
+| `/open-house/:id/cancel`                        | PATCH  | ❌   | ✅    | ✅    | Cancel open house event (Agent/Admin)            |
+| `/blockchain/record-transaction`                | POST   | ❌   | ✅    | ✅    | Record blockchain transaction (Agent/Admin)      |
+| `/blockchain/rpc/health/check`                  | POST   | ❌   | ❌    | ✅    | Trigger manual RPC health check (Admin only)     |
+
 ### Webhooks Endpoints
 
 | Endpoint    | Method | USER | AGENT | ADMIN | Description           |
 | ----------- | ------ | ---- | ----- | ----- | --------------------- |
 | `/webhooks` | POST   | ✅   | ✅    | ✅    | Handle webhook events |
+
+## RBAC Audit & Security/Operational Impact (#1719)
+
+- **Admin Route Hardening**: Enforced `RolesGuard` + `@Roles(UserRole.ADMIN)` alongside `JwtAuthGuard` on `AdminVerificationDocumentsController` (`/admin/verification-documents`) and `AdminActivityLogController` (`/admin/activity-logs`), preventing horizontal/vertical privilege escalation by non-admin authenticated callers.
+- **Sensitive Mutation Hardening**: Protected CMS/legal mutations (`/content/*` `POST` routes), payment refunds (`/integrations/payments/:transactionId/refund`), global ticket queues/assignment (`/support-tickets`), open-house event management (`/open-house`), and manual blockchain recording/RPC probing with `JwtAuthGuard` + `RolesGuard`.
+- **Backward Compatibility**: Public read endpoints (`GET /content/*`, `GET /open-house/:id`, `POST /open-house/:id/rsvp`, `/track/*`, health probes) and authenticated user self-service endpoints (`/support-tickets/my`, `/users/activity-logs`, `/users/verification-documents`) retain existing access semantics. `RolesGuard` reads `request.authUser ?? request.user` so both `JwtAuthGuard` and Passport strategies remain compatible.
 
 ## API Key Scopes
 

@@ -1,1 +1,24 @@
-npx lint-staged
+#!/bin/sh
+set -e
+
+# Allow explicit opt-out in CI or emergency workflows (backward-compatible with HUSKY=0).
+if [ "${HUSKY:-}" = "0" ] || [ "${SKIP_GIT_HOOKS:-}" = "1" ] || [ "${SKIP_PRE_COMMIT:-}" = "1" ]; then
+  echo "[husky:pre-commit] Skipped via environment override."
+  exit 0
+fi
+
+# Guard against weakening TypeScript strictness whenever tsconfig files are staged.
+if git diff --cached --name-only | grep -Eq '^tsconfig(\..+)?\.json$'; then
+  echo "[husky:pre-commit] Verifying TypeScript strictness flags..."
+  node scripts/check-tsconfig-strict.js
+fi
+
+# Resolve local lint-staged binary without fetching remote packages over the network.
+if [ -x "./node_modules/.bin/lint-staged" ]; then
+  ./node_modules/.bin/lint-staged
+elif command -v npx >/dev/null 2>&1; then
+  npx --no-install lint-staged
+else
+  echo "[husky:pre-commit] Error: lint-staged is not available. Run 'npm install' first." >&2
+  exit 1
+fi

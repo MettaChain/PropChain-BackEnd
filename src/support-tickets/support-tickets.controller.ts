@@ -7,7 +7,10 @@ import {
   AddTicketNoteDto,
 } from './dto/support-ticket.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { UserRole } from '../types/prisma.types';
 
 @UseGuards(JwtAuthGuard)
 @Controller('support-tickets')
@@ -19,6 +22,8 @@ export class SupportTicketsController {
     return this.supportTicketsService.createTicket(user.id, dto);
   }
 
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.ADMIN, UserRole.AGENT)
   @Get()
   listTickets(
     @CurrentUser() user: any,
@@ -42,11 +47,15 @@ export class SupportTicketsController {
     return this.supportTicketsService.listTickets({ userId: user.id });
   }
 
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.ADMIN, UserRole.AGENT)
   @Get('assigned')
   getAssignedTickets(@CurrentUser() user: any) {
     return this.supportTicketsService.listTickets({ assignedToId: user.id });
   }
 
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.ADMIN, UserRole.AGENT)
   @Get('unassigned')
   getUnassignedTickets() {
     return this.supportTicketsService.getUnassignedTickets();
@@ -71,6 +80,8 @@ export class SupportTicketsController {
     return this.supportTicketsService.updateStatus(id, dto, user.id);
   }
 
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.ADMIN, UserRole.AGENT)
   @Patch(':id/assign')
   assignTicket(@Param('id') id: string, @Body() dto: AssignTicketDto) {
     return this.supportTicketsService.assignTicket(id, dto);

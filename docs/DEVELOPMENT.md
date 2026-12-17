@@ -207,16 +207,25 @@ npm run db:seed
 5. Address review feedback
 6. Merge after approval
 
-### Pre-commit Hooks
+### Git Hooks (`pre-commit` & `pre-push`)
 
-Husky + lint-staged run automatically on `git commit`:
+Husky (`v9`) and `lint-staged` are configured in `.husky/` (see `.husky/README.md` for full details and environment overrides):
 
-- **ESLint** fixes on `.ts` files
-- **Prettier** formats `.ts`, `.json`, `.md` files
+- **`pre-commit`** (runs on `git commit`):
+  - Validates `scripts/check-tsconfig-strict.js` whenever `tsconfig*.json` is staged
+  - Runs **ESLint** (`--fix --max-warnings=0`) on staged `.ts` files
+  - Runs **Prettier** (`--write`) on staged `.ts`, `.json`, and `.md` files
+- **`pre-push`** (runs on `git push`):
+  - Verifies strict TypeScript settings (`node scripts/check-tsconfig-strict.js`)
+  - Runs `tsc --noEmit` type-checking without modifying `dist/`
+  - Runs fast unit tests (`npm test -- --bail`, skippable with `PRE_PUSH_SKIP_TESTS=1`)
 
-If the hook fails, fix the issues before committing:
+Common `Makefile` shortcuts are also available at the repository root (`make help`, `make dev`, `make test`, `make lint`, `make migrate`, `make docker-up`).
+
+If a hook fails, fix the issues before committing or pushing:
 
 ```bash
-npm run lint    # Check for lint errors
-npm run format  # Fix formatting
+make lint       # or: npm run lint
+make format     # or: npm run format
+make typecheck  # Verify strict tsconfig + tsc --noEmit
 ```

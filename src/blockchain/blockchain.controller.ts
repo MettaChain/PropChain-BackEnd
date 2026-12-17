@@ -11,8 +11,11 @@ import {
 import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBearerAuth } from '@nestjs/swagger';
 import { BlockchainService } from './blockchain.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AuthUserPayload } from '../auth/types/auth-user.type';
+import { UserRole } from '../types/prisma.types';
 import {
   RecordTransactionOnBlockchainDto,
   BlockchainTransactionDto,
@@ -29,6 +32,8 @@ export class BlockchainController {
   constructor(private blockchainService: BlockchainService) {}
 
   @Post('record-transaction')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.AGENT, UserRole.ADMIN)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Record transaction on blockchain',
@@ -153,6 +158,8 @@ export class BlockchainController {
   }
 
   @Post('rpc/health/check')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.ADMIN)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Trigger RPC health check',
