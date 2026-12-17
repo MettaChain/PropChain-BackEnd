@@ -13,7 +13,9 @@ export class RolesGuard implements CanActivate {
       [context.getHandler(), context.getClass()],
     );
 
-    if (!requiredRoles) {
+    if (!requiredRoles || requiredRoles.length === 0) {
+      // No roles required (or an explicitly empty @Roles() list) — the
+      // endpoint is open to any authenticated caller reaching this guard.
       return true;
     }
 

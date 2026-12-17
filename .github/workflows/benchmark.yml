@@ -1,17 +1,20 @@
 name: API Performance Benchmark
 
-# Benchmark temporarily disabled – triggers commented out below.
-# on:
-#   pull_request:
-#     branches: [main, develop]
-#   schedule:
-#     - cron: '0 6 * * 1' # Weekly on Monday at 6am UTC
-#   workflow_dispatch:
-#     inputs:
-#       iterations:
-#         description: 'Number of iterations per endpoint'
-#         required: false
-#         default: '50'
+on:
+  pull_request:
+    branches: [main, develop]
+  schedule:
+    - cron: '0 6 * * 1' # Weekly on Monday at 6am UTC
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: 'Number of iterations per endpoint'
+        required: false
+        default: '50'
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   benchmark:
@@ -37,10 +40,10 @@ jobs:
           - 6379:6379
 
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: 'npm'
@@ -63,9 +66,12 @@ jobs:
 
       - name: Start application
         run: |
-          node dist/main &
-          for i in $(seq 1 30); do
-            if curl -s http://localhost:3000/api > /dev/null 2>&1; then
+          node dist/main > server.log 2>&1 &
+          echo $! > server.pid
+          ready=0
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:3000/healthz > /dev/null 2>&1; then
+              ready=1
               echo "Server is up"
               break
             fi
@@ -74,12 +80,14 @@ jobs:
           done
           # Fail fast if the server never came up, so a broken boot doesn't
           # produce a misleading "all endpoints failed" report.
-          if ! curl -s http://localhost:3000/healthz > /dev/null 2>&1; then
+          if [ "$ready" -ne 1 ]; then
             echo "Server failed to start" >&2
+            cat server.log >&2 || true
             exit 1
           fi
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/test
+          REDIS_URL: redis://localhost:6379
           JWT_SECRET: bench-secret-bench-secret-bench-secret-1234
           JWT_REFRESH_SECRET: bench-refresh-secret-bench-refresh-1234
           NODE_ENV: production
@@ -89,6 +97,17 @@ jobs:
         env:
           BENCHMARK_BASE_URL: http://localhost:3000/api
           BENCHMARK_ITERATIONS: ${{ github.event.inputs.iterations || '100' }}
+
+      - name: Print application logs
+        if: always()
+        run: cat server.log || true
+
+      - name: Stop application
+        if: always()
+        run: |
+          if [ -f server.pid ]; then
+            kill "$(cat server.pid)" 2>/dev/null || true
+          fi
 
       - name: Upload benchmark results
         uses: actions/upload-artifact@v4

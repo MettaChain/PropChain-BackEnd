@@ -84,6 +84,50 @@ describe('I18nService', () => {
     expect(service.tFor('not.a.key', 'en')).toBe('not.a.key');
   });
 
+  describe('language resolution edge cases (issue #1670)', () => {
+    it('falls back to the Accept-Language header when the preference is unsupported', () => {
+      expect(
+        service.translate('common.not_found', {
+          userPreference: 'fr',
+          acceptLanguageHeader: 'es',
+        }),
+      ).toBe('Recurso no encontrado');
+    });
+
+    it('falls back to English when preference and header are both unsupported', () => {
+      expect(
+        service.translate('common.not_found', {
+          userPreference: 'fr',
+          acceptLanguageHeader: 'de',
+        }),
+      ).toBe('Resource not found');
+    });
+
+    it('normalises region tags and casing in the user preference', () => {
+      expect(service.translate('common.not_found', { userPreference: 'es-MX' })).toBe(
+        'Recurso no encontrado',
+      );
+      expect(service.translate('common.not_found', { userPreference: '  ES  ' })).toBe(
+        'Recurso no encontrado',
+      );
+    });
+
+    it('normalises casing in Accept-Language headers', () => {
+      expect(service.parseAcceptLanguage('ES-MX,en;q=0.4')).toBe('es');
+    });
+
+    it('interpolates numeric parameters as strings', () => {
+      expect(service.tFor('welcome', 'en', { name: 42 })).toBe('Hello 42');
+    });
+
+    it('reports language support accurately via hasLanguage', () => {
+      expect(service.hasLanguage('en')).toBe(true);
+      expect(service.hasLanguage('es')).toBe(true);
+      expect(service.hasLanguage('fr')).toBe(false);
+      expect(service.hasLanguage('')).toBe(false);
+    });
+  });
+
   describe('nested lookup', () => {
     it('resolves deep object paths', () => {
       expect(service.tFor('nested.a.b', 'en')).toBe('deep');
@@ -209,5 +253,34 @@ describe('i18n missing key observability (issue #1236)', () => {
     svc.tFor('ghost.key', 'es');
     const entry = svc.getRecentMisses().find((m) => m.key === 'ghost.key');
     expect(entry?.count).toBe(2);
+  });
+
+  it('records misses per language and keeps the list newest-first', () => {
+    svc.clearRecentMisses();
+    svc.tFor('first.key', 'es');
+    svc.tFor('second.key', 'en');
+    const misses = svc.getRecentMisses();
+    const keys = misses.map((m) => `${m.language}:${m.key}`);
+    expect(keys).toEqual(expect.arrayContaining(['es:first.key', 'en:second.key']));
+    const stamps = misses.map((m) => new Date(m.lastSeenAt).getTime());
+    expect([...stamps].sort((a, b) => b - a)).toEqual(stamps);
+  });
+
+  it('clears the miss ring on demand', () => {
+    svc.tFor('temp.key', 'es');
+    svc.clearRecentMisses();
+    expect(svc.getRecentMisses()).toEqual([]);
+  });
+
+  it('bounds the miss ring to a fixed size', () => {
+    svc.clearRecentMisses();
+    const maxRecentMisses = 200;
+    for (let i = 0; i < maxRecentMisses + 25; i += 1) {
+      svc.tFor(`k${i}`, 'es');
+    }
+    expect(svc.getRecentMisses().length).toBeLessThanOrEqual(maxRecentMisses);
+    // The oldest entries were evicted; the newest key is retained.
+    expect(svc.getRecentMisses().some((m) => m.key === `k${maxRecentMisses + 24}`)).toBe(true);
+    expect(svc.getRecentMisses().some((m) => m.key === 'k0')).toBe(false);
   });
 });

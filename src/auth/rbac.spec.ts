@@ -121,6 +121,7 @@ import { PropertiesController } from '../properties/properties.controller';
 import { PropertiesService } from '../properties/properties.service';
 import { PropertyReportService } from '../properties/report/property-report.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PropertiesRouteRateLimitGuard } from '../properties/guards/properties-route-rate-limit.guard';
 
 describe('PropertiesController - RBAC', () => {
   let controller: PropertiesController;
@@ -156,6 +157,8 @@ describe('PropertiesController - RBAC', () => {
       ],
     })
       .overrideGuard(JwtAuthGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PropertiesRouteRateLimitGuard)
       .useValue({ canActivate: () => true })
       .compile();
 
