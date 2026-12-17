@@ -31,6 +31,8 @@ export interface SearchResult<T> {
   total: number;
   facets?: any;
   suggestions?: string[];
+  previousCursor?: string | null;
+  nextCursor?: string | null;
   analytics?: {
     queryId: string;
     took: number;

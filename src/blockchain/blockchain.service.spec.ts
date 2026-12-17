@@ -488,9 +488,7 @@ describe('BlockchainService', () => {
 
       expect(contractCall).toHaveBeenCalledTimes(2);
       expect(result.transactionHash).toBe('0xretried-hash');
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining('attempt 1/3'),
-      );
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('attempt 1/3'));
     });
 
     it('maps a non-retryable chain error to a generic InternalServerErrorException without retrying', async () => {

@@ -96,11 +96,7 @@ describe('PrismaExceptionFilter', () => {
         },
       ),
       tFor: jest.fn(
-        (
-          key: string,
-          language: SupportedLanguage,
-          params?: Record<string, unknown>,
-        ): string => {
+        (key: string, language: SupportedLanguage, params?: Record<string, unknown>): string => {
           const template = catalogues[language]?.[key] ?? catalogues.en[key] ?? key;
           if (!params) {
             return template;
@@ -125,9 +121,11 @@ describe('PrismaExceptionFilter', () => {
     jest.clearAllMocks();
   });
 
-  function createHost(
-    requestOverrides: Partial<MockRequest> = {},
-  ): { host: ArgumentsHost; request: MockRequest; response: MockResponse } {
+  function createHost(requestOverrides: Partial<MockRequest> = {}): {
+    host: ArgumentsHost;
+    request: MockRequest;
+    response: MockResponse;
+  } {
     const request: MockRequest = {
       url: '/api/users',
       headers: {},
@@ -271,10 +269,7 @@ describe('PrismaExceptionFilter', () => {
     expect(body.message).toBe('Internal server error');
     expect(body).not.toHaveProperty('details');
     expect(i18n.tFor).toHaveBeenCalledWith('common.internal_server_error', 'en');
-    expect(loggerSpy).toHaveBeenCalledWith(
-      'Unhandled Prisma error: P9999',
-      expect.any(String),
-    );
+    expect(loggerSpy).toHaveBeenCalledWith('Unhandled Prisma error: P9999', expect.any(String));
   });
 
   it('localises mapped messages using the authenticated user preference', () => {

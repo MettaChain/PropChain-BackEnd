@@ -86,15 +86,21 @@ describe('PropertiesController', () => {
         { provide: PropertyReportService, useValue: reportService },
         {
           provide: PropertiesMetricsInterceptor,
-          useValue: { intercept: (_context: unknown, next: { handle: () => unknown }) => next.handle() },
+          useValue: {
+            intercept: (_context: unknown, next: { handle: () => unknown }) => next.handle(),
+          },
         },
         {
           provide: PropertiesTraceInterceptor,
-          useValue: { intercept: (_context: unknown, next: { handle: () => unknown }) => next.handle() },
+          useValue: {
+            intercept: (_context: unknown, next: { handle: () => unknown }) => next.handle(),
+          },
         },
         {
           provide: ListingsMetricsInterceptor,
-          useValue: { intercept: (_context: unknown, next: { handle: () => unknown }) => next.handle() },
+          useValue: {
+            intercept: (_context: unknown, next: { handle: () => unknown }) => next.handle(),
+          },
         },
         { provide: PropertyInjectionGuardPipe, useValue: { transform: (value: unknown) => value } },
       ],
@@ -145,10 +151,20 @@ describe('PropertiesController', () => {
       ['approve', 'approveProperty'],
       ['reject', 'rejectProperty'],
     ])('%s forwards the id and the full user payload', async (handler, serviceMethod) => {
-      propertiesService[serviceMethod].mockResolvedValue({ id: 'p1' });
+      (propertiesService as Record<string, jest.Mock>)[serviceMethod].mockResolvedValue({
+        id: 'p1',
+      });
 
-      await expect(controller[handler]('p1', admin)).resolves.toEqual({ id: 'p1' });
-      expect(propertiesService[serviceMethod]).toHaveBeenCalledWith('p1', admin);
+      await expect(
+        (controller as unknown as Record<string, (...args: unknown[]) => unknown>)[handler](
+          'p1',
+          admin,
+        ),
+      ).resolves.toEqual({ id: 'p1' });
+      expect((propertiesService as Record<string, jest.Mock>)[serviceMethod]).toHaveBeenCalledWith(
+        'p1',
+        admin,
+      );
     });
 
     it('transitionStatus forwards status, actor id and actor role', async () => {
@@ -196,11 +212,7 @@ describe('PropertiesController', () => {
       await controller.removeAgentAssignment('p1', 'a1', owner);
       await expect(controller.getAgents('p1')).resolves.toEqual([]);
 
-      expect(propertiesService.assignAgent).toHaveBeenCalledWith(
-        'p1',
-        { agentId: 'a1' },
-        owner,
-      );
+      expect(propertiesService.assignAgent).toHaveBeenCalledWith('p1', { agentId: 'a1' }, owner);
       expect(propertiesService.updateAgentAssignment).toHaveBeenCalledWith('p1', 'a1', {}, owner);
       expect(propertiesService.removeAgentAssignment).toHaveBeenCalledWith('p1', 'a1', owner);
       expect(propertiesService.getAgents).toHaveBeenCalledWith('p1');
@@ -254,7 +266,10 @@ describe('PropertiesController', () => {
 
       const result = await controller.findAll({ limit: PROPERTIES_DEFAULT_PAGE_SIZE });
 
-      expect(propertiesService.findAllPaginated).toHaveBeenCalledWith(1, PROPERTIES_DEFAULT_PAGE_SIZE);
+      expect(propertiesService.findAllPaginated).toHaveBeenCalledWith(
+        1,
+        PROPERTIES_DEFAULT_PAGE_SIZE,
+      );
       expect(result.meta).toEqual({
         page: 1,
         limit: PROPERTIES_DEFAULT_PAGE_SIZE,
@@ -322,7 +337,7 @@ describe('PropertiesController', () => {
   });
 
   describe('route guards and roles', () => {
-    const proto = PropertiesController.prototype as unknown as Record<string, unknown>;
+    const proto = PropertiesController.prototype as unknown as Record<string, object>;
 
     it('protects create with the JWT and rate-limit guards', () => {
       expect(Reflect.getMetadata(GUARDS_METADATA, proto.create)).toEqual(
@@ -349,9 +364,7 @@ describe('PropertiesController', () => {
     });
 
     it('keeps bulk admin-only and rate-limited', () => {
-      expect(Reflect.getMetadata(ROLES_KEY, proto.bulkDeleteProperties)).toEqual([
-        UserRole.ADMIN,
-      ]);
+      expect(Reflect.getMetadata(ROLES_KEY, proto.bulkDeleteProperties)).toEqual([UserRole.ADMIN]);
       expect(Reflect.getMetadata(GUARDS_METADATA, proto.bulkExportProperties)).toEqual(
         expect.arrayContaining([JwtAuthGuard, RolesGuard, PropertiesRouteRateLimitGuard]),
       );
@@ -390,9 +403,7 @@ describe('PropertiesController', () => {
     });
 
     it('rejects an out-of-range page size', async () => {
-      const errors = await validate(
-        plainToInstance(PropertiesPaginationQueryDto, { limit: 101 }),
-      );
+      const errors = await validate(plainToInstance(PropertiesPaginationQueryDto, { limit: 101 }));
       expect(errors.map((error) => error.property)).toContain('limit');
     });
 

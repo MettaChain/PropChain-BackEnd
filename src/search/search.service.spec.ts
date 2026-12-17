@@ -220,7 +220,14 @@ describe('SearchService', () => {
 
       await service.searchProperties('user-1', {
         query: 'townhouse',
-        geographic: { type: 'polygon', coordinates: [[0, 0], [1, 0], [1, 1]] },
+        geographic: {
+          type: 'polygon',
+          coordinates: [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+          ],
+        },
       });
 
       const passedWhere = (geographicService.applyGeographicFilter as jest.Mock).mock.calls[0][0];
@@ -241,14 +248,10 @@ describe('SearchService', () => {
 
       const result = await service.searchProperties('user-1', {});
 
-      expect(facetsService.buildFacets).toHaveBeenCalledWith([], [
-        'propertyType',
-        'status',
-        'city',
-        'state',
-        'bedrooms',
-        'bathrooms',
-      ]);
+      expect(facetsService.buildFacets).toHaveBeenCalledWith(
+        [],
+        ['propertyType', 'status', 'city', 'state', 'bedrooms', 'bathrooms'],
+      );
       expect(result.facets).toEqual(facets);
     });
 
@@ -293,7 +296,9 @@ describe('SearchService', () => {
 
     it('records the analytics error and rethrows when a downstream service fails', async () => {
       const failure = new Error('facets service unavailable');
-      jest.spyOn(facetsService, 'buildFacets').mockRejectedValueOnce(failure);
+      jest.spyOn(facetsService, 'buildFacets').mockImplementationOnce(() => {
+        throw failure;
+      });
 
       await expect(service.searchProperties('user-1', { query: 'test' })).rejects.toThrow(
         'facets service unavailable',

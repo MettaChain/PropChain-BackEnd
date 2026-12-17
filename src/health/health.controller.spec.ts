@@ -311,9 +311,7 @@ describe('HealthController', () => {
     });
 
     it('should report ok when information_schema returns no rows', async () => {
-      prisma.$queryRaw
-        .mockResolvedValueOnce([{ '?column?': 1 }])
-        .mockResolvedValueOnce([]);
+      prisma.$queryRaw.mockResolvedValueOnce([{ '?column?': 1 }]).mockResolvedValueOnce([]);
 
       const result = await controller.startup();
 
@@ -325,7 +323,9 @@ describe('HealthController', () => {
     });
 
     it('should normalize table names and ignore null or unnamed schema rows', async () => {
-      const upperCased = ALL_REQUIRED_TABLES.map((r) => ({ table_name: r.table_name.toUpperCase() }));
+      const upperCased = ALL_REQUIRED_TABLES.map((r) => ({
+        table_name: r.table_name.toUpperCase(),
+      }));
       prisma.$queryRaw
         .mockResolvedValueOnce([{ '?column?': 1 }])
         .mockResolvedValueOnce([...upperCased, { table_name: null }, {}, { table_name: 'other' }]);
@@ -340,9 +340,7 @@ describe('HealthController', () => {
     it('should return schema_unready when exactly one required table is missing', async () => {
       prisma.$queryRaw
         .mockResolvedValueOnce([{ '?column?': 1 }])
-        .mockResolvedValueOnce(
-          ALL_REQUIRED_TABLES.filter((r) => r.table_name !== 'export_jobs'),
-        );
+        .mockResolvedValueOnce(ALL_REQUIRED_TABLES.filter((r) => r.table_name !== 'export_jobs'));
 
       const result = await controller.startup();
 

@@ -647,7 +647,10 @@ describe('PropertiesService', () => {
     });
 
     it('converts optional lot size and HOA fee to Decimal values', async () => {
-      await service.create({ ...createDto, lotSize: 5000, hoaMonthlyFee: 120.5 } as never, 'owner-1');
+      await service.create(
+        { ...createDto, lotSize: 5000, hoaMonthlyFee: 120.5 } as never,
+        'owner-1',
+      );
 
       const data = prisma.property.create.mock.calls[0][0].data;
       expect(data.lotSize).toEqual(new Decimal('5000'));
@@ -784,9 +787,9 @@ describe('PropertiesService', () => {
     it('rejects an address that belongs to another property', async () => {
       prisma.property.findFirst.mockResolvedValue({ id: 'other' });
 
-      await expect(service.update('p1', { address: '2 Main St' } as never, 'actor-1')).rejects.toThrow(
-        BadRequestException,
-      );
+      await expect(
+        service.update('p1', { address: '2 Main St' } as never, 'actor-1'),
+      ).rejects.toThrow(BadRequestException);
       expect(prisma.property.update).not.toHaveBeenCalled();
     });
 

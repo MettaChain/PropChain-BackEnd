@@ -251,9 +251,9 @@ describe('AuthService', () => {
 
     it('blocks a second registration from the same IP before verification', async () => {
       await service.register(dto, '9.9.9.9');
-      await expect(service.register({ ...dto, email: 'other@example.com' }, '9.9.9.9')).rejects.toThrow(
-        /pending email verification/,
-      );
+      await expect(
+        service.register({ ...dto, email: 'other@example.com' }, '9.9.9.9'),
+      ).rejects.toThrow(/pending email verification/);
       expect(prisma.user.create).toHaveBeenCalledTimes(1);
     });
 
@@ -286,9 +286,9 @@ describe('AuthService', () => {
     it('records a failed attempt and fraud signal on a wrong password', async () => {
       usersService.findByEmail.mockResolvedValue(makeUser());
 
-      await expect(
-        service.login({ ...credentials, password: 'WrongPass1!' }),
-      ).rejects.toThrow(UnauthorizedException);
+      await expect(service.login({ ...credentials, password: 'WrongPass1!' })).rejects.toThrow(
+        UnauthorizedException,
+      );
 
       expect(rateLimitService.recordFailedAttempt).toHaveBeenCalledTimes(1);
       expect(fraudService.evaluateFailedLogin).toHaveBeenCalledTimes(1);
@@ -461,7 +461,9 @@ describe('AuthService', () => {
     it('does nothing for an unknown email so accounts cannot be enumerated', async () => {
       usersService.findByEmail.mockResolvedValue(null);
 
-      await expect(service.requestPasswordReset({ email: 'nobody@example.com' })).resolves.toBeUndefined();
+      await expect(
+        service.requestPasswordReset({ email: 'nobody@example.com' }),
+      ).resolves.toBeUndefined();
       expect(prisma.passwordResetToken.create).not.toHaveBeenCalled();
       expect(emailService.sendPasswordResetEmail).not.toHaveBeenCalled();
     });
@@ -469,7 +471,9 @@ describe('AuthService', () => {
     it('does not email a reset link to a blocked user', async () => {
       usersService.findByEmail.mockResolvedValue(makeUser({ isBlocked: true }));
 
-      await expect(service.requestPasswordReset({ email: 'user@example.com' })).resolves.toBeUndefined();
+      await expect(
+        service.requestPasswordReset({ email: 'user@example.com' }),
+      ).resolves.toBeUndefined();
       expect(prisma.passwordResetToken.updateMany).not.toHaveBeenCalled();
       expect(emailService.sendPasswordResetEmail).not.toHaveBeenCalled();
     });

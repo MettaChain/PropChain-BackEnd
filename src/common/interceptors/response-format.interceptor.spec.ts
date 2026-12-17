@@ -18,9 +18,11 @@ describe('ResponseFormatInterceptor', () => {
     interceptor = new ResponseFormatInterceptor();
   });
 
-  function createContext(
-    requestOverrides: Partial<MockRequest> = {},
-  ): { context: ExecutionContext; request: MockRequest; response: MockResponse } {
+  function createContext(requestOverrides: Partial<MockRequest> = {}): {
+    context: ExecutionContext;
+    request: MockRequest;
+    response: MockResponse;
+  } {
     const request: MockRequest = {
       headers: {},
       ...requestOverrides,

@@ -76,9 +76,11 @@ describe('HttpExceptionFilter', () => {
     jest.clearAllMocks();
   });
 
-  function createHost(
-    requestOverrides: Partial<MockRequest> = {},
-  ): { host: ArgumentsHost; request: MockRequest; response: MockResponse } {
+  function createHost(requestOverrides: Partial<MockRequest> = {}): {
+    host: ArgumentsHost;
+    request: MockRequest;
+    response: MockResponse;
+  } {
     const request: MockRequest = {
       url: '/api/test',
       headers: {},

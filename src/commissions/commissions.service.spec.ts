@@ -424,9 +424,7 @@ describe('CommissionsService', () => {
         const { data } = mockPrismaService.commission.createMany.mock.calls[0][0];
         expect(data.map((row: any) => row.amount.toString())).toEqual(['99', '99', '102']);
         expect(
-          data
-            .reduce((sum: Decimal, row: any) => sum.plus(row.amount), new Decimal(0))
-            .toString(),
+          data.reduce((sum: Decimal, row: any) => sum.plus(row.amount), new Decimal(0)).toString(),
         ).toBe('300');
         expect(data.map((row: any) => row.rate.toString())).toEqual(['0.33', '0.33', '0.34']);
         expect(data.every((row: any) => row.status === 'COMPLETED')).toBe(true);

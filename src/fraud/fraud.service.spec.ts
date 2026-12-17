@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
+import { NotFoundException } from '@nestjs/common';
 import { FraudService } from './fraud.service';
 import { PrismaService } from '../database/prisma.service';
 import { EmailService } from '../email/email.service';
@@ -330,7 +331,10 @@ describe('FraudService', () => {
   describe('failed-login scoring', () => {
     it('returns null without counting attempts when the user is unknown', async () => {
       mockPrismaService.user.findUnique.mockResolvedValueOnce(null);
-      const alertSpy = jest.spyOn(service as unknown as FraudServiceInternals, 'createOrUpdateAlert');
+      const alertSpy = jest.spyOn(
+        service as unknown as FraudServiceInternals,
+        'createOrUpdateAlert',
+      );
 
       expect(await service.evaluateFailedLogin('ghost@example.com', '1.1.1.1', 'UA')).toBeNull();
       expect(mockPrismaService.loginAttempt.count).not.toHaveBeenCalled();
@@ -340,7 +344,10 @@ describe('FraudService', () => {
     it('returns null below the five-attempt threshold', async () => {
       mockPrismaService.user.findUnique.mockResolvedValue({ id: 'user-1' });
       mockPrismaService.loginAttempt.count.mockResolvedValue(4);
-      const alertSpy = jest.spyOn(service as unknown as FraudServiceInternals, 'createOrUpdateAlert');
+      const alertSpy = jest.spyOn(
+        service as unknown as FraudServiceInternals,
+        'createOrUpdateAlert',
+      );
 
       expect(await service.evaluateFailedLogin('user@example.com')).toBeNull();
       expect(alertSpy).not.toHaveBeenCalled();
@@ -398,7 +405,10 @@ describe('FraudService', () => {
         { ipAddress: '1.1.1.2' },
       ]);
       mockPrismaService.loginHistory.count.mockResolvedValue(4);
-      const alertSpy = jest.spyOn(service as unknown as FraudServiceInternals, 'createOrUpdateAlert');
+      const alertSpy = jest.spyOn(
+        service as unknown as FraudServiceInternals,
+        'createOrUpdateAlert',
+      );
 
       expect(await service.evaluateSuccessfulLogin('user-1')).toEqual([]);
       expect(alertSpy).not.toHaveBeenCalled();
@@ -470,7 +480,12 @@ describe('FraudService', () => {
     it('uses high severity without auto-block for four shared accounts', async () => {
       mockPrismaService.loginHistory.findMany
         .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([{ userId: 'u1' }, { userId: 'u2' }, { userId: 'u3' }, { userId: 'u4' }]);
+        .mockResolvedValueOnce([
+          { userId: 'u1' },
+          { userId: 'u2' },
+          { userId: 'u3' },
+          { userId: 'u4' },
+        ]);
       mockPrismaService.loginHistory.count.mockResolvedValue(0);
       const alertSpy = jest
         .spyOn(service as unknown as FraudServiceInternals, 'createOrUpdateAlert')
@@ -566,7 +581,10 @@ describe('FraudService', () => {
       });
       mockPrismaService.property.count.mockResolvedValue(0);
       mockPrismaService.property.findMany.mockResolvedValue([]);
-      const alertSpy = jest.spyOn(service as unknown as FraudServiceInternals, 'createOrUpdateAlert');
+      const alertSpy = jest.spyOn(
+        service as unknown as FraudServiceInternals,
+        'createOrUpdateAlert',
+      );
 
       expect(await service.evaluatePropertyCreated('property-1')).toEqual([]);
       expect(alertSpy).not.toHaveBeenCalled();
@@ -620,7 +638,10 @@ describe('FraudService', () => {
       mockPrismaService.property.findMany.mockResolvedValue([
         { id: 'p2', ownerId: 'owner-1', title: 'own duplicate', createdAt: new Date() },
       ]);
-      const alertSpy = jest.spyOn(service as unknown as FraudServiceInternals, 'createOrUpdateAlert');
+      const alertSpy = jest.spyOn(
+        service as unknown as FraudServiceInternals,
+        'createOrUpdateAlert',
+      );
 
       expect(await service.evaluatePropertyCreated('property-1')).toEqual([]);
       expect(alertSpy).not.toHaveBeenCalled();
@@ -631,7 +652,10 @@ describe('FraudService', () => {
   describe('login-time detectors', () => {
     it('returns null for velocity below ten logins in five minutes', async () => {
       mockPrismaService.loginHistory.count.mockResolvedValue(9);
-      const alertSpy = jest.spyOn(service as unknown as FraudServiceInternals, 'createOrUpdateAlert');
+      const alertSpy = jest.spyOn(
+        service as unknown as FraudServiceInternals,
+        'createOrUpdateAlert',
+      );
 
       expect(await service.evaluateVelocity('user-1', '10.0.0.1')).toBeNull();
       expect(alertSpy).not.toHaveBeenCalled();
@@ -665,7 +689,10 @@ describe('FraudService', () => {
     });
 
     it('skips impossible-travel detection when no country is supplied', async () => {
-      const alertSpy = jest.spyOn(service as unknown as FraudServiceInternals, 'createOrUpdateAlert');
+      const alertSpy = jest.spyOn(
+        service as unknown as FraudServiceInternals,
+        'createOrUpdateAlert',
+      );
 
       expect(await service.evaluateImpossibleTravel('user-1', '')).toBeNull();
       expect(mockPrismaService.session.findMany).not.toHaveBeenCalled();
@@ -709,7 +736,10 @@ describe('FraudService', () => {
     });
 
     it('skips device-fingerprint detection for empty or previously seen fingerprints', async () => {
-      const alertSpy = jest.spyOn(service as unknown as FraudServiceInternals, 'createOrUpdateAlert');
+      const alertSpy = jest.spyOn(
+        service as unknown as FraudServiceInternals,
+        'createOrUpdateAlert',
+      );
 
       expect(await service.evaluateDeviceFingerprint('user-1', '')).toBeNull();
       expect(mockPrismaService.session.findMany).not.toHaveBeenCalled();
@@ -1042,7 +1072,11 @@ describe('FraudService', () => {
         .spyOn(service as unknown as FraudServiceInternals, 'blockUserForFraud')
         .mockResolvedValue(undefined);
 
-      await service.reviewAlert('alert-1', { status: FraudStatus.RESOLVED, blockUser: true }, 'actor-1');
+      await service.reviewAlert(
+        'alert-1',
+        { status: FraudStatus.RESOLVED, blockUser: true },
+        'actor-1',
+      );
 
       expect(mockPrismaService.fraudAlert.update).toHaveBeenCalledWith(
         expect.objectContaining({

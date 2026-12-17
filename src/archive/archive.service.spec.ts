@@ -66,9 +66,7 @@ describe('ArchiveService', () => {
     (fs.mkdirSync as jest.Mock).mockReset();
     (fs.unlinkSync as jest.Mock).mockReset();
     (fs.readdirSync as jest.Mock).mockReset().mockReturnValue([]);
-    (fs.statSync as jest.Mock)
-      .mockReset()
-      .mockReturnValue({ size: 0, birthtime: new Date(0) });
+    (fs.statSync as jest.Mock).mockReset().mockReturnValue({ size: 0, birthtime: new Date(0) });
     (fs.readFileSync as jest.Mock).mockReset().mockReturnValue(Buffer.from(''));
     (zlib.gunzipSync as jest.Mock).mockReset().mockReturnValue(Buffer.from(''));
 
