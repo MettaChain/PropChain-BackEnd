@@ -1,98 +1,62 @@
 # Notifications Module
 
-In-app notifications (persisted in the DB), real-time delivery over WebSocket, cross-replica presence tracking in Redis, and SMS delivery through pluggable providers.
+Handles in-app notifications and multi-channel delivery (WebSocket, email, SMS) with user preference checks.
 
-## Files
+**Base route:** `/api/notifications` (JWT protected)
 
-| File                          | Purpose                                                            |
-| ----------------------------- | ------------------------------------------------------------------ |
-| `notifications.controller.ts` | REST inbox for the current user                                    |
-| `notifications.service.ts`    | Create, schedule, read and delete notifications; offline delivery  |
-| `notifications.gateway.ts`    | Socket.IO gateway on namespace `/notifications`                    |
-| `redis-presence.service.ts`   | "Is user X connected on any replica?"                              |
-| `sms.service.ts`              | `SmsService` + Twilio / AWS SNS / Mock providers, opt-out handling |
+## Endpoints
 
-## REST endpoints
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/ws-ticket` | Issue a short-lived WebSocket handshake ticket (session-bound) |
+| `GET` | `/` | List current user's notifications (latest 50) |
+| `GET` | `/unread-count` | Count unread notifications |
+| `PATCH` | `/:id/read` | Mark one notification as read |
+| `PATCH` | `/read-all` | Mark all notifications as read |
+| `DELETE` | `/:id` | Delete a notification |
 
-All require `JwtAuthGuard` and operate only on the caller's notifications.
+## Channels
 
-| Method   | Path                          | Description                                            |
-| -------- | ----------------------------- | ------------------------------------------------------ |
-| `GET`    | `/notifications`              | List                                                   |
-| `GET`    | `/notifications/unread-count` | Unread count                                           |
-| `PATCH`  | `/notifications/:id/read`     | Mark one as read                                       |
-| `PATCH`  | `/notifications/read-all`     | Mark all as read                                       |
-| `DELETE` | `/notifications/:id`          | Delete                                                 |
-| `POST`   | `/notifications/ws-ticket`    | Issue a short-lived WebSocket handshake ticket (#1294) |
+- **In-app (DB):** `NotificationsService.sendNotification()` creates a `Notification` record (`PENDING` initially).
+- **WebSocket (real-time):** `NotificationsGateway.sendToUser()` pushes the notification to connected user sockets. On success, status is updated to `DELIVERED`.
+- **Email:** used for transaction status updates via `EmailService.sendTransactionStatusEmail(...)` when user preferences allow.
+- **SMS:** used for transaction updates via `SmsService.sendSms(...)` when preferences allow and the user has a phone number.
+- **Push/FCM (partial):** if `user.fcmToken` exists the service logs intent to send; Firebase Admin send is not wired in this code path yet.
 
-## WebSocket gateway
+## Templates and message content
 
-- Namespace: **`/notifications`**. CORS origins come from `CORS_ORIGINS`.
-- **Authenticated handshake (#1294).** The client first calls `POST /notifications/ws-ticket` with its bearer token. The server returns a short-lived (60 s) ticket bound to the caller's **session** and **device fingerprint**. The socket then connects with the ticket:
+- **Transaction status (email):** sent by `EmailService` with context (transactionId, property title/address, buyer/seller names, amount, dates, blockchain hash, cancellation reason) from `handleTransactionUpdate()`.
+- **In-app notification:** `title`, `message`, `type`, `metadata` (e.g. `TRANSACTION_UPDATE` with transaction status/id).
+- **SMS:** plain-text message (currently transaction status summary).
 
-  ```js
-  const { ticket } = await fetch('/notifications/ws-ticket', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${accessToken}` },
-  }).then((r) => r.json());
+Auth-related emails (e.g. verification) are sent by `AuthService`/`EmailService` using email templates (see `src/email/`).
 
-  io('/notifications', { auth: { ticket } });
-  ```
+## Preference and delivery rules
 
-- On connect the gateway verifies the ticket signature, checks the device fingerprint, confirms the session is still active, and joins both `user:{userId}` and `session:{sessionId}` rooms. Invalid, expired, or revoked-session tickets are disconnected.
-- **Revocation.** When a session is revoked (`DELETE /sessions/:id` or `DELETE /sessions`), `SessionRevocationService` notifies every replica via Redis pub/sub; the gateway emits `session:revoked` and drops all sockets bound to that session. A 10 s heartbeat also re-validates sessions as a safety net.
-- **Legacy fallback.** A `userId` query parameter is still accepted for backward compatibility, but it is unauthenticated, logs a warning, and should be migrated to ticket auth.
-- Server → client events include user-targeted notifications (`sendToUser`) and broadcast events such as `document:expired`.
-- On connect, `deliverPending(userId)` flushes notifications created while the user was offline.
+`handleTransactionUpdate(transactionId)` loads transaction + buyer/seller + preferences and:
+- uses stored user preferences, or defaults (`emailNotifications=true`, `inAppNotifications=true`, `smsNotifications=false`, `pushNotifications=false`, quiet hours off)
+- evaluates delivery per channel with `shouldDeliverNotificationFromPrefs(...)`
+- sends enabled channels in parallel (`Promise.all`)
 
-### Presence (multi-replica)
+## Delivery failure handling
 
-Redis keys (both with **30 s TTL**):
+- **WebSocket delivery:** returns boolean; notification is marked `DELIVERED` only when a socket delivery succeeds.
+- **Pending delivery:** `deliverPending(userId)` fetches pending notifications and attempts resend over WebSocket; successfully delivered IDs are tracked for batch status update.
+- **Email send failures:** callers (e.g. auth verification email) catch/log errors so the main flow can respond safely; notification channels are preference-gated to avoid unnecessary sends.
+- **Unauthorized access:** mark/delete operations verify notification ownership before mutating.
 
+## WebSocket auth (ticket flow)
+
+Clients exchange a JWT-authenticated session for a short-lived WS ticket via `POST /notifications/ws-ticket` (uses `WsTicketService` and device fingerprint). Use the ticket for the WS handshake instead of long-lived browser tokens.
+
+## Example
+
+```bash
+# Get unread count
+curl -H "Authorization: Bearer <TOKEN>" \
+  http://localhost:3000/api/notifications/unread-count
+
+# Issue WS ticket
+curl -X POST -H "Authorization: Bearer <TOKEN>" \
+  http://localhost:3000/api/notifications/ws-ticket
 ```
-presence:user:{userId}      HASH  socketId → pod id
-presence:socket:{socketId}  STRING userId  (reverse lookup)
-```
-
-- The gateway refreshes TTLs every **10 s**, so an entry survives two missed heartbeats and expires after a pod crash.
-- `cleanupStaleEntries` runs `@Cron(EVERY_MINUTE)` and deletes empty user hashes.
-- The pod ID comes from `HOSTNAME`, then `POD_NAME`, then falls back to `pid-<pid>`.
-
-## SMS
-
-The provider is selected by `SMS_PROVIDER`:
-
-| Value            | Provider        | Required env                                                    |
-| ---------------- | --------------- | --------------------------------------------------------------- |
-| `mock` (default) | Logs only       | none                                                            |
-| `twilio`         | Twilio REST API | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` |
-| `aws`            | AWS SNS         | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`      |
-
-`SmsService` honours user opt-outs, stored in a JSON file at `SMS_OPTOUT_STORAGE` (default `./data/sms-optout.json`). Provider errors are returned as `{ success: false, error }`, not thrown.
-
-## Configuration
-
-| Variable                                       | Purpose                                              |
-| ---------------------------------------------- | ---------------------------------------------------- |
-| `CORS_ORIGINS`                                 | Comma-separated allowed origins for the WebSocket    |
-| `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` | Presence store                                       |
-| `SMS_PROVIDER`                                 | `mock` / `twilio` / `aws`                            |
-| `TWILIO_*`, `AWS_*`                            | Provider credentials (see table above)               |
-| `SMS_OPTOUT_STORAGE`                           | Opt-out list file (default `./data/sms-optout.json`) |
-| `HOSTNAME` / `POD_NAME`                        | Replica identity for presence                        |
-
-## Consumers
-
-Fraud (security alerts), Backup (failure alerts), Transactions (`handleTransactionUpdate`) and Documents (expiry broadcasts) all publish through this module.
-
-## Gotchas
-
-- **WebSocket auth is trust-the-client.** Any client can connect with another user's `userId` and receive their real-time notifications. Verify a JWT from `handshake.auth.token` in `handleConnection` before relying on this channel for sensitive data.
-- The opt-out list is a **local file**. On multi-replica or ephemeral-disk deployments, opt-outs are not shared and can be lost on redeploy.
-- `document:expired` is emitted to **all** connected sockets (`server.emit`), not to the document owner. Don't put sensitive fields in that payload.
-- The default `mock` SMS provider silently "succeeds". Production must set `SMS_PROVIDER` explicitly.
-- Scheduled notifications (`scheduleNotification`) are persisted and can be cancelled with `cancelScheduledNotification(id)`.
-
-## Tests
-
-`notifications.gateway.spec.ts`, `redis-presence.service.spec.ts`. Run with `npx jest src/notifications`.

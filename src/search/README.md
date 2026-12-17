@@ -1,70 +1,83 @@
 # Search Module
 
-Property search with filters, facets, cursor pagination, autocomplete, fuzzy matching, saved filters, and privacy-aware search analytics.
+Provides property search, autocomplete suggestions, saved filters, and search analytics.
 
-## Files
-
-| File                                                 | Purpose                                                       |
-| ---------------------------------------------------- | ------------------------------------------------------------- |
-| `search.controller.ts`                               | `/search/*` routes                                            |
-| `search.service.ts`                                  | Orchestrates filters → query → facets → suggestions → history |
-| `search-filters.service.ts`                          | Builds Prisma `where` clauses from `SearchQuery`              |
-| `search-facets.service.ts`                           | In-memory facet counts and facet filtering                    |
-| `search-geographic.service.ts`                       | Radius / bounding-box filtering                               |
-| `search-autocomplete.service.ts`                     | Mixed-source live suggestions                                 |
-| `fuzzy-search.service.ts`                            | Typo-tolerant matching (Damerau-Levenshtein)                  |
-| `search-history.service.ts`                          | Per-user search history                                       |
-| `search-analytics.service.ts`                        | Aggregate analytics, trends, opt-out handling                 |
-| `search-export.service.ts`                           | Export result sets                                            |
-| `image-search.service.ts`, `voice-search.service.ts` | Experimental input modes (not exposed by the controller)      |
+**Base route:** `/api/search` (JWT protected)
 
 ## Endpoints
 
-All routes require `JwtAuthGuard`.
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/properties` | Search properties with text/filters/geo/sort/pagination |
+| `GET` | `/suggestions?q=...` | Simple query suggestions |
+| `GET` | `/autocomplete?q=...&limit=...` | Live autocomplete suggestions (limit 1-20) |
+| `GET` | `/filters/saved` | Current user's saved filters |
+| `POST` | `/filters/save` | Save a filter for current user |
+| `GET` | `/analytics` | Search analytics for current user |
+| `GET` | `/analytics/popular` | Popular searches (aggregated) |
 
-| Method | Path                             | Description                                                                 |
-| ------ | -------------------------------- | --------------------------------------------------------------------------- |
-| `POST` | `/search/properties`             | Search with filters; returns `items`, `facets`, `suggestions`, `nextCursor` |
-| `GET`  | `/search/suggestions?q=`         | Basic suggestions                                                           |
-| `GET`  | `/search/autocomplete?q=&limit=` | Live autocomplete; `limit` clamped to **1–20**, default 10                  |
-| `GET`  | `/search/filters/saved`          | Caller's saved filters                                                      |
-| `POST` | `/search/filters/save`           | Save a filter                                                               |
-| `GET`  | `/search/analytics`              | Caller's search analytics                                                   |
-| `GET`  | `/search/analytics/popular`      | Global popular searches                                                     |
+All endpoints require `Authorization: Bearer <accessToken>` (`JwtAuthGuard`).
 
-## Facet semantics
+## Search request (`POST /properties`)
 
-Facets are computed by `SearchFacetsService.buildFacets(items, fields)` over the result items **of the current page**:
+`SearchQuery` shape (see `src/search/search.service.ts`):
 
-- Fields: `propertyType`, `status`, `city`, `state`, `bedrooms`, `bathrooms`.
-- Each value is stringified (`3` and `"3"` are the same bucket); `null`/`undefined` are **skipped** (no "unknown" bucket).
-- Buckets are sorted by count, descending. There is no top-N cap.
-- `applyFacetFilter(items, filters)` is an **exact, case-sensitive string match** combined with **AND** across fields. Multi-select within one field (OR) is not supported.
+```json
+{
+  "query": "lagos duplex",
+  "filters": {
+    "propertyType": "HOUSE",
+    "status": "ACTIVE",
+    "minPrice": 100000,
+    "maxPrice": 500000
+  },
+  "geographic": {
+    "type": "radius",
+    "coordinates": [[6.5244, 3.3792]],
+    "radius": 10
+  },
+  "sort": { "field": "createdAt", "order": "desc" },
+  "pagination": { "page": 1, "limit": 20, "cursor": "<base64>" }
+}
+```
 
-Because facets are counted over the returned page and not the whole matching set, counts change as you paginate. If you need global counts, use a Prisma `groupBy` on the same `where` clause.
+### Supported behavior (current implementation)
 
-## Pagination
+- **Text search (`query`)**: case-insensitive `contains` match across `title`, `description`, `address`, `city`, `state`.
+- **Filters (`filters`)**: passed to `SearchFiltersService.applyFilters()` to build Prisma `where` clauses (field support depends on filter service rules; unknown/unsupported filters should be validated/ignored by that layer).
+- **Geographic (`geographic`)**: delegated to `SearchGeographicService.applyGeographicFilter()`; supports `radius` and `polygon` coordinate payloads.
+- **Sorting**: `sort.field` + `sort.order` (`asc|desc`), default `createdAt desc`.
+- **Pagination**: `page`/`limit` accepted; cursor pagination uses a base64-encoded `createdAt` cursor (`nextCursor` returned when a full page is returned).
+- **Facets**: response includes facets built for `propertyType`, `status`, `city`, `state`, `bedrooms`, `bathrooms` (via `SearchFacetsService`).
 
-Cursor-based: `nextCursor` is the base64-encoded `createdAt` ISO timestamp of the last item. It is `null` when the page is shorter than `limit`. Items that share the same `createdAt` can be skipped at page boundaries.
+## Response shape (high level)
 
-## Autocomplete
+`SearchResult` includes:
+- `items` (results)
+- `total`
+- `facets`
+- `suggestions`
+- `nextCursor` / `previousCursor` (when available)
+- `analytics` (`queryId`, `took` ms)
 
-`getSuggestions(query, limit, userId)` blends sources with a fixed budget: property titles (~25%), locations (~25%), features (~15%), and the rest from popular and personal history.
+## Privacy constraints
 
-## Fuzzy search
+- Search endpoints are authenticated; user identity comes from JWT (`req.user.id`).
+- Search history is recorded per user (only when `query` text is present).
+- Saved filters and per-user analytics are scoped to the authenticated user.
+- Popular searches (`/analytics/popular`) are aggregated; avoid exposing raw PII in query analytics payloads.
+- Do not log full request bodies for search/analytics in production if they may contain user-identifying or sensitive filter data.
 
-`FuzzySearchService.search(query, items, { threshold })` scores by normalised optimal-string-alignment distance. Default `threshold` is **0.4** (min similarity). Candidates whose distance exceeds **60%** of the longer string's length are rejected outright.
+## Concrete examples
 
-## Privacy
+```bash
+# Search properties
+curl -X POST http://localhost:3000/api/search/properties \
+  -H "Authorization: Bearer <TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"query":"lagos","filters":{"status":"ACTIVE"},"pagination":{"limit":10}}'
 
-Users who set `searchAnalyticsOptOut` in their preferences get **no** PII-bearing `SearchAnalytics`/`SearchHistory` rows. Only anonymous aggregate counters are recorded. See [docs/Search_Analytics_Privacy.md](../../docs/Search_Analytics_Privacy.md).
-
-## Gotchas
-
-- ⚠️ **`searchProperties()` currently returns mock data.** The filter `where` clause is built, but `items` is hard-coded to `[]` and `total` to `0` pending the Prisma query. Facets are therefore always empty. Wire the real `prisma.property.findMany({ where, take: limit })` before relying on this endpoint.
-- [Cache warming](../cache/README.md) writes popular terms to `search:popular` every 30 min, but autocomplete currently queries its sources directly and doesn't read that key.
-- `image-search` and `voice-search` are providers only; no route calls them yet.
-
-## Tests
-
-`search.service.spec.ts`, `fuzzy-search.service.spec.ts`, `search-analytics.service.spec.ts`. Run with `npx jest src/search`.
+# Autocomplete
+curl -H "Authorization: Bearer <TOKEN>" \
+  "http://localhost:3000/api/search/autocomplete?q=lag&limit=5"
+```
