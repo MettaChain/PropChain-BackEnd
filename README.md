@@ -481,6 +481,13 @@ See the [module table](#-modules) for base routes, and [docs/Auth_and_User_APIs.
 
 Tax strategy suggestions are informational only and are not legal or tax advice. See [docs/Tax_Strategy_Suggestions.md](docs/Tax_Strategy_Suggestions.md) for usage details.
 
+### Extension Guides
+
+- [API versioning](api-extensions/docs/api-versioning.md) — version negotiation, deprecation headers, and compatibility patterns.
+- [Error handling & i18n](api-extensions/docs/error-handling-and-i18n.md) — canonical error envelope and locale resolution.
+- [Security best practices](api-extensions/docs/security-best-practices.md) — auth, secrets, uploads, and verification guidance.
+- [Testing strategies](api-extensions/docs/testing-strategies.md) — unit vs e2e patterns and how to run tests/CI.
+
 ## 🤝 Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines, branch naming conventions, PR expectations, and local test/lint instructions.

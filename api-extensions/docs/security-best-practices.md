@@ -560,3 +560,31 @@ extension module. Do not duplicate CSP or HSTS here – the global middleware ow
 - [ ] Added tests (under `api-extensions/tests/`) cover unauthorized, forbidden, invalid-input,
       oversized-payload and rate-limited paths.
 - [ ] No files outside `api-extensions/` were modified.
+
+## 8. Auth, secrets, uploads, and webhook/blockchain verification (this repo)
+
+### Auth (JWT + RBAC + API keys)
+
+- Protect routes with `JwtAuthGuard` and read the authenticated user from the request (`@CurrentUser()` / `request.authUser`). Example: `src/auth/guards/jwt-auth.guard.ts` validates a Bearer token via `AuthService.validateAccessToken()`.
+- Enforce authorization with `RolesGuard` + `@Roles(...)` (`src/auth/guards/roles.guard.ts`, `src/auth/decorators/roles.decorator.ts`). Apply guards in order: JWT/authentication first, then roles/ownership checks.
+- For machine access, use API-key flows (`ApiKeyAuthGuard`, `/auth/api-keys/*`) and scope permissions; never accept raw user IDs from the body when the identity comes from the token.
+- Rate-limit sensitive auth endpoints (login/register/password reset/refresh) as already done in `AuthController` (`AuthRouteRateLimitGuard` / `@AuthRouteLimit`).
+
+### Secrets and configuration
+
+- Required secrets are validated at boot: `JWT_SECRET` and `JWT_REFRESH_SECRET` must be set and >= 32 chars (`AuthService` / `.env.example`). Do not hardcode defaults in production.
+- Keep secrets in env/secret manager only (`.env` is not committed). Never log tokens, passwords, reset codes, API keys, or `Authorization` headers.
+- Rotate credentials by issuing new keys/tokens and revoking old ones (API keys support revocation/rotation; refresh tokens are stored hashed). Use least-privilege DB/Redis credentials.
+
+### Uploads and file handling
+
+- Enforce size/type limits server-side using the configured limits: `AVATAR_MAX_FILE_SIZE` (default 5MB), `PROPERTY_IMAGE_MAX_SIZE` (default 10MB), `PROPERTY_IMAGE_MAX_PER_PROPERTY` (default 30), and dedicated upload dirs (`AVATAR_UPLOAD_DIR`, `PROPERTY_IMAGES_UPLOAD_DIR`).
+- Accept only expected MIME types/extenstions, generate random server-side filenames, and store outside executable paths. Never trust client-supplied paths.
+- Scan/validate content where applicable, and return sanitized metadata (no internal filesystem paths or secrets).
+
+### Webhook and blockchain verification
+
+- Blockchain recording is gated by config (`BLOCKCHAIN_ENABLED`, `BLOCKCHAIN_RPC_URL`, `BLOCKCHAIN_CONTRACT_ADDRESS`, `BLOCKCHAIN_PRIVATE_KEY`). `BlockchainService` fails closed when enabled but RPC URL is missing.
+- Verify on-chain state before trusting it: use `POST /blockchain/verify-transaction` / `BlockchainService.verifyBlockchainTransaction()` with the expected transaction hash; treat RPC/network errors as degraded/unverified, not success.
+- For inbound webhooks (payments/providers), require a signature/HMAC header, verify it against the raw request body using a shared secret, enforce timestamp tolerance/replay protection, and make handlers idempotent. Reject unsigned/invalid signatures with `401/400` and do not log raw secrets.
+- Expose only stable error codes (see health controller pattern) and keep sensitive provider details out of responses.
