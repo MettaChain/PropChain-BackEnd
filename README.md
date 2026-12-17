@@ -10,6 +10,7 @@ A modern, scalable backend API for real estate transactions built with NestJS an
 - **Tax Strategy Suggestions** - Store informational, non-binding tax structuring suggestions for transactions
 - **Document Management** - Store and manage property-related documents
 - **Role-Based Access Control** - USER, AGENT, ADMIN roles with route protection
+- **Rate Limiting & Auth Throttling** - Tiered user/API-key quotas, per-client auth route limits, and login brute-force lockout (see [Rate Limiting & Auth Throttling](#-rate-limiting--auth-throttling))
 - **Clean Architecture** - Modular, testable, and maintainable code structure
 - **Fraud Detection** - Login and listing risk rules with alerts and auto-block
 - **Search** - Filters, facets, autocomplete and privacy-aware analytics
@@ -81,6 +82,158 @@ POST /auth/password-reset/reset
 - **Password History**: Prevents reuse of recent passwords
 - **Rate Limiting**: Previous tokens invalidated on new request
 - **Blocked User Protection**: No emails sent to blocked accounts
+
+## 🚦 Rate Limiting & Auth Throttling
+
+PropChain enforces multi-layered rate limiting and authentication throttling to protect endpoints against brute-force attacks, credential stuffing, and noisy-neighbor traffic while keeping client retry behavior predictable.
+
+### Enforcement Layers
+
+1. **Global Request Rate Limiter (`RateLimitGuard` + `RateLimitHeadersInterceptor`)**
+   - Registered globally in `src/main.ts` and backed by Redis/cache (`CACHE_MANAGER`) using fixed-window counters (`src/auth/rate-limit.service.ts`).
+   - **Fail-open resilience**: If the cache store is temporarily unreachable, the guard logs the error and allows traffic rather than causing an outage.
+   - **Proxy-safe IP keying**: `X-Forwarded-For` is ignored unless `TRUST_PROXY` is enabled (`app.set('trust proxy', ...)`). Resolved client IP addresses are SHA-256 hashed before being written to cache keys.
+2. **Per-Client Route Throttling (`AuthRouteRateLimitGuard`, `UsersRouteRateLimitGuard`, `PropertiesRouteRateLimitGuard`)**
+   - Isolates sensitive unauthenticated auth routes per client IP hash (`rate-limit:scope:auth-route:<METHOD path>:<sha256(ip)>`) and expensive authenticated routes per user ID so one abusive caller cannot exhaust shared capacity for other users.
+   - Investment routes additionally apply an in-memory per-IP guard (`InvestmentRateLimitGuard`: `30` requests / minute).
+3. **Login Brute-Force Lockout (`LoginRateLimitService`)**
+   - Tracks all `POST /auth/login` attempts (including non-existent emails, preventing account enumeration) in the PostgreSQL `login_attempts` table with IP and User-Agent metadata.
+   - Locks the target email after `LOGIN_MAX_ATTEMPTS` failed attempts within `LOGIN_LOCKOUT_MINUTES` and auto-unlocks once the window expires.
+
+### Rate Limit Quotas
+
+#### Caller & Tier Buckets (`RateLimitGuard`)
+
+| Caller Type | Bucket Scope | Limit | Window | Monthly Quota |
+| :---------- | :----------- | :---- | :----- | :------------ |
+| Unauthenticated client | Per IP (`rate-limit:ip:<hash>`) | `1,000` requests | `15 minutes` | — |
+| Authenticated user (`free` tier, default) | Per User ID (`rate-limit:user:<id>`) | `100` requests | `1 hour` | `10,000` |
+| Authenticated user (`premium` tier) | Per User ID (`rate-limit:user:<id>`) | `5,000` requests | `1 hour` | `500,000` |
+| Authenticated user (`enterprise` tier) | Per User ID (`rate-limit:user:<id>`) | `50,000` requests | `1 hour` | Unlimited |
+| API Key (`ApiKeyAuthGuard`) | Per Principal (`rate-limit:user:<id>`) | `10,000` requests | `1 hour` | `1,000,000` |
+| Authenticated user + IP | Combined (`rate-limit:user-ip:<id>:<hash>`) | `200` requests | `15 minutes` | — |
+
+#### Auth & Sensitive Endpoint Limits
+
+| Endpoint | Per-Caller Limit (Route Guard) | Shared Endpoint Bucket (`ENDPOINT_RATE_LIMITS`) |
+| :------- | :----------------------------- | :---------------------------------------------- |
+| `POST /auth/register` | `5` / `1 hour` (per IP) | `5` / `1 hour` |
+| `POST /auth/login` | `LOGIN_MAX_ATTEMPTS` (`5` failed / `30 min` per email) | `5` / `15 minutes` |
+| `POST /auth/refresh` | `30` / `15 minutes` (per IP) | `20` / `1 hour` |
+| `POST /auth/password-reset/request` | `5` / `1 hour` (per IP) | — (`POST /auth/request-password-reset`: `3` / `1 hour`) |
+| `POST /auth/password-reset/reset` | `10` / `1 hour` (per IP) | — |
+| `POST /auth/verify-email` | `10` / `15 minutes` (per IP) | — |
+| `POST /auth/email/resend` | `3` / `1 hour` (per IP) | `3` / `1 hour` |
+| `POST /auth/api-keys` | Tier + User/IP bucket | `10` / `1 hour` |
+| `POST /users/email/resend` | — | `5` / `1 hour` |
+| `POST /users/email/verify` | — | `10` / `15 minutes` |
+| `GET /users` · `POST /users` | `POST /users`: `10` / `1 hour` (admin) | `100` / `1 minute` · `10` / `1 hour` |
+| `GET /users/search` | `60` / `1 minute` (per admin) | — |
+| `GET /users/me/statistics` · `GET /users/me/login-history` | `30` / `1 minute` (per user) | — |
+| `GET /properties` · `POST /properties` | `POST /properties`: `30` / `1 hour` (per user) | `100` / `1 minute` · `20` / `1 hour` |
+| `GET /properties/search` | — | `60` / `1 minute` |
+| `GET /properties/:id/report` | `15` / `1 hour` (per user) | — |
+| `POST /properties/bulk/{status,delete}` · `bulk/export` | `20` / `1 hour` · `10` / `1 hour` (per admin) | — |
+| `GET /dashboard` | — | `100` / `1 minute` |
+
+### Response Headers & Client Expectations
+
+Every response handled by `RateLimitGuard` / `RateLimitHeadersInterceptor` includes standard rate-limit headers:
+
+| Header | Format | Meaning |
+| :----- | :----- | :------ |
+| `X-RateLimit-Limit` | Integer | Maximum requests permitted in the active window |
+| `X-RateLimit-Remaining` | Integer | Remaining requests before throttling triggers (`0` when exhausted) |
+| `X-RateLimit-Reset` | Unix timestamp (**seconds**) | Epoch time when the active rate-limit window resets |
+| `Retry-After` | Integer (**seconds**) | Seconds to wait before retrying (sent on `429 Too Many Requests`) |
+
+**What clients should expect:**
+
+- **HTTP `429 Too Many Requests` (rate limit / route throttle exceeded)**:
+  ```json
+  {
+    "statusCode": 429,
+    "message": "Too many requests. Please try again later.",
+    "retryAfter": 842
+  }
+  ```
+  Clients **must not** retry tight-looped requests on `429`. Always wait `Retry-After` seconds (or `max(0, X-RateLimit-Reset - nowEpochSeconds)`) plus small random jitter before retrying.
+- **HTTP `401 Unauthorized` (login brute-force lockout)**:
+  When `POST /auth/login` exceeds `LOGIN_MAX_ATTEMPTS`, the server returns `401 Unauthorized` with the remaining lockout duration (e.g., `"Account temporarily locked due to too many failed login attempts. Please try again in 30 minutes."`). Clients should prompt the user to wait, reset their password, or query `POST /auth/login-status`.
+
+### Concrete Steps & Examples
+
+#### 1. Inspect rate-limit headers on a request
+
+```bash
+curl -i http://localhost:3000/properties/search?city=Austin
+# HTTP/1.1 200 OK
+# X-RateLimit-Limit: 60
+# X-RateLimit-Remaining: 59
+# X-RateLimit-Reset: 1766009400
+```
+
+#### 2. Check login lockout status & unlock an account (Admin)
+
+```bash
+# Check whether an email is currently locked out
+curl -s -X POST http://localhost:3000/auth/login-status \
+  -H "Content-Type: application/json" \
+  -d '{"email": "user@example.com"}'
+
+# Manually clear a login lockout (requires ADMIN bearer token)
+curl -s -X POST http://localhost:3000/auth/unlock-account \
+  -H "Authorization: Bearer <ADMIN_ACCESS_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"email": "user@example.com"}'
+```
+
+#### 3. Client retry helper honoring `Retry-After` and `X-RateLimit-Reset`
+
+```typescript
+export async function fetchWithRateLimitRetry(
+  url: string,
+  init?: RequestInit,
+  maxRetries = 3,
+): Promise<Response> {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const res = await fetch(url, init);
+    if (res.status !== 429 || attempt === maxRetries) {
+      return res;
+    }
+
+    const retryAfterHeader = Number(res.headers.get('Retry-After'));
+    const resetEpochSec = Number(res.headers.get('X-RateLimit-Reset'));
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    const waitSeconds = Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
+      ? retryAfterHeader
+      : Number.isFinite(resetEpochSec) && resetEpochSec > nowSec
+        ? resetEpochSec - nowSec
+        : Math.pow(2, attempt);
+
+    const jitterMs = Math.floor(Math.random() * 500);
+    await new Promise((resolve) => setTimeout(resolve, waitSeconds * 1000 + jitterMs));
+  }
+  throw new Error('Unreachable');
+}
+```
+
+#### 4. Admin rate-limit inspection & counter reset
+
+```bash
+# View configured global, tier, and endpoint limits
+curl -s http://localhost:3000/admin/rate-limits/summary \
+  -H "Authorization: Bearer <ADMIN_ACCESS_TOKEN>"
+
+# Inspect or reset a specific user's counter (also supports ip/:ip/reset, endpoint/:endpoint/reset, api-key/:apiKey/reset)
+curl -s http://localhost:3000/admin/rate-limits/user/<USER_ID> \
+  -H "Authorization: Bearer <ADMIN_ACCESS_TOKEN>"
+curl -i -X DELETE http://localhost:3000/admin/rate-limits/user/<USER_ID>/reset \
+  -H "Authorization: Bearer <ADMIN_ACCESS_TOKEN>"
+```
+
+Further reading: [Login Rate Limiting Guide](docs/LOGIN_RATE_LIMITING.md) · [Rate-Limit Incident Runbook](docs/INCIDENT_RUNBOOK_RATE_LIMIT.md) · [Security Guide](docs/SECURITY.md).
 
 ## 📋 Prerequisites
 
@@ -180,6 +333,9 @@ The application uses environment variables for configuration. Copy `.env.example
 | `GOOGLE_GEOCODING_API_KEY`        | Google Geocoding API key (optional)                                      | —                                   |
 | `FRAUD_ALERT_RECIPIENTS`          | Comma-separated fraud alert emails                                       | —                                   |
 | `TRUSTED_DEVICE_TTL_DAYS`         | Lifetime of a remembered 2FA device, in days                             | 30                                  |
+| `LOGIN_MAX_ATTEMPTS`              | Failed login attempts within window before account lockout               | 5                                   |
+| `LOGIN_LOCKOUT_MINUTES`           | Account lockout window and duration in minutes                           | 30                                  |
+| `TRUST_PROXY`                     | Express `trust proxy` setting for honoring `X-Forwarded-For` in limits   | false                               |
 | `PGBOUNCER_ENABLED`               | Connect through PgBouncer (disables Prisma's built-in pool)              | false                               |
 | `PGBOUNCER_POOL_SIZE`             | Prisma connection pool size (`connection_limit`)                         | 10                                  |
 | `PGBOUNCER_POOL_TIMEOUT`          | Prisma pool timeout in ms (`pool_timeout`); PgBouncer-owned when enabled | 10000                               |
@@ -307,7 +463,7 @@ Status: ✅ imported by `AppModule` (directly or transitively) · ⚠️ code ex
 | `analytics`           | Request/usage analytics + realtime dashboard feed (WS `/analytics`)             | `/analytics`, WS `/analytics`         | ✅     |                                                                                                                                                   |
 | `archive`             | Data archival strategy & restore                                                | via `/admin/archive/*`                | ✅     |                                                                                                                                                   |
 | `audit`               | Daily archive + prune of history tables (365 days)                              | (cron only)                           | ✅     | [README](src/audit/README.md)                                                                                                                     |
-| `auth`                | Login, JWT/refresh, API keys, MFA, rate limiting, RBAC                          | `/auth`, `/admin/rate-limits`         | ✅     | [Auth & Users](docs/Auth_and_User_APIs.md), [Login rate limiting](docs/LOGIN_RATE_LIMITING.md), [RBAC matrix](docs/RBAC_Permission_Matrix.md)     |
+| `auth`                | Login, JWT/refresh, API keys, MFA, rate limiting, RBAC                          | `/auth`, `/admin/rate-limits`         | ✅     | [Auth & Users](docs/Auth_and_User_APIs.md), [Rate limiting](#-rate-limiting--auth-throttling), [Login rate limiting](docs/LOGIN_RATE_LIMITING.md), [RBAC matrix](docs/RBAC_Permission_Matrix.md)     |
 | `backup`              | `pg_dump` backups, schedule, retention, restore                                 | via `/admin/backups/*`                | ✅     | [README](src/backup/README.md)                                                                                                                    |
 | `blockchain`          | On-chain recording & contract integration                                       | `/blockchain`                         | ✅     | [Integration guide](docs/Blockchain_Integration_Guide.md), [Recording](docs/Blockchain_Recording.md), [Quickstart](docs/QUICKSTART_BLOCKCHAIN.md) |
 | `cache`               | Global Redis cache, warming, invalidation, stats                                | `/cache`                              | ✅     | [README](src/cache/README.md)                                                                                                                     |
@@ -378,7 +534,9 @@ Socket.IO Redis adapter fans each emission out across replicas.
 | `npm run start:debug`                        | Watch mode with debugger                             |
 | `npm run start:prod`                         | Run compiled `dist/main`                             |
 | `npm run lint`                               | ESLint with `--fix` over `src` and `test`            |
-| `npm run format`                             | Prettier over `src` and `test`                       |
+| `npm run lint:check`                         | ESLint check (zero warnings, non-mutating, CI)       |
+| `npm run format`                             | Prettier write over `src` and `test`                 |
+| `npm run format:check`                       | Prettier format verification (non-mutating, CI)      |
 | `npm test` / `npm run test:*`                | See [Testing](#-testing)                             |
 | `npm run check:i18n`                         | Translation key symmetry check                       |
 | `npm run migrate`                            | `prisma migrate dev`                                 |
@@ -422,19 +580,29 @@ Module-specific variables (fraud, webhooks, SMS, backups, cache, audit archive) 
 
 ### GitHub Actions
 
-| Workflow                                           | Jobs                                                                                                                                                                                                                                                                                                   | Trigger                                                               |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
-| [`ci.yml`](.github/workflows/ci.yml)               | `lint` (ESLint, zero warnings) · `validate-migrations` (`scripts/validate-migrations.ts`) · `test` (Postgres 15 service → `prisma db push` → `npm run test:all` → `npm run test:cov`) · `build` (needs the three above; uploads `dist/`) · `deploy-staging` (`develop`) · `deploy-production` (`main`) | ⚠️ **Currently disabled.** The `on:` block is commented out           |
-| [`benchmark.yml`](.github/workflows/benchmark.yml) | Boots the app against Postgres 15 + Redis 7, runs `scripts/benchmark.ts`, uploads results, comments on the PR                                                                                                                                                                                          | ⚠️ **Currently disabled** (was: PRs, weekly Monday 06:00 UTC, manual) |
+| Workflow                                                       | Jobs                                                                                                                                                                                                                                                                                                                                                               | Trigger                                                                                    |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| [`ci.yml`](.github/workflows/ci.yml)                           | `lint` (tsconfig strictness, ESLint zero-warning check, Prettier format check) · `validate-migrations` (static destructive-SQL check + clean empty-DB Postgres 15 `prisma migrate deploy` & `migrate status`) · `test` (Postgres 15 → `prisma migrate deploy` → `npm run test:all` → `npm run test:cov`) · `build` · `deploy-staging` (`develop`) · `deploy-production` (`main`) | ⚠️ **Currently disabled.** The `on:` block is commented out                                |
+| [`dependency-audit.yml`](.github/workflows/dependency-audit.yml) | `dependency-audit` (`npm audit --omit=dev --audit-level=high` gate + full JSON report artifact & summary)                                                                                                                                                                                                                                                          | Weekly Monday 04:00 UTC, `package*.json` pushes/PRs (`main`, `develop`), `workflow_dispatch` |
+| [`benchmark.yml`](.github/workflows/benchmark.yml)             | Boots the app against Postgres 15 + Redis 7, runs `scripts/benchmark.ts`, uploads results, comments on the PR                                                                                                                                                                                                                                                      | ⚠️ **Currently disabled** (was: PRs, weekly Monday 06:00 UTC, manual)                      |
 
-All jobs use Node 20. The deploy jobs are **placeholders** (`echo` only). No real deployment is automated yet.
+All jobs use Node 20 and minimal read-only `GITHUB_TOKEN` permissions (`contents: read`). The deploy jobs are **placeholders** (`echo` only). No real deployment is automated yet.
 
-Until CI is re-enabled, run the same checks locally before opening a PR:
+**CI Operational & Security Notes:**
+- **Lint & Format (`lint` job)**: Uses non-mutating `npm run lint:check` and `npm run format:check` so CI never silently alters tracked files; developers can still run `npm run lint` and `npm run format` locally to auto-fix issues.
+- **Migration Safety (`validate-migrations` job)**: Validates `prisma/schema.prisma`, scans SQL for destructive DDL/DML, and applies all migrations from scratch against an isolated ephemeral Postgres 15 container (`prisma migrate deploy` + `prisma migrate status`) so broken or out-of-order migrations fail before deployment without touching shared databases.
+- **Dependency Vulnerability Scanning (`dependency-audit.yml`)**: Enforces a blocking `high`/`critical` audit gate on production dependencies (`--omit=dev`) to prevent shipping exploitable runtime packages while avoiding dev-tooling false positives, and uploads the full `npm-audit-report.json` artifact for 30 days.
+
+Until `ci.yml` triggers are re-enabled, run the same checks locally before opening a PR:
 
 ```bash
 npm ci
-npm run lint -- --max-warnings=0
+npm run check:tsconfig-strict
+npm run lint:check
+npm run format:check
 npx ts-node scripts/validate-migrations.ts
+npx prisma validate
+npm audit --omit=dev --audit-level=high
 npm run test:all
 npm run test:cov
 npm run build
