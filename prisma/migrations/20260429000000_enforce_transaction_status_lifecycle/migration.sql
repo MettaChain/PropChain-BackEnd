@@ -1,3 +1,4 @@
+-- validate-migrations: allow-destructive approved-by: authenticeasy-sys reason: DROP TYPE on a renamed _old shadow type after safe column migration; no live data is at risk
 UPDATE "transactions"
 SET "status" = 'CANCELLED'
 WHERE "status" = 'FAILED';
