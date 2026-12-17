@@ -476,3 +476,49 @@ Why this helps performance:
 - `src/properties/search-where.builder.ts` — pure DTO-to-`where` translation with Decimal and geo handling.
 - `src/database/cleanup.service.ts` — chunked `select: { id: true }` + `deleteMany` batching at `BATCH_SIZE = 500`.
 - `api-extensions/docs/testing-strategies.md` — mock Prisma in tests instead of opening a connection while profiling queries.
+
+## 7. Examples from existing PropChain modules
+
+These patterns are already used in the codebase and are good references when building extensions.
+
+### Cursor pagination + stable filters (`src/search/search.service.ts`)
+
+`SearchService.searchProperties()` builds a `whereClause`, applies cursor filtering (`createdAt < cursor`), orders by `createdAt desc`, and returns `nextCursor`/`previousCursor`. When copying this pattern:
+
+- keep the same `where` shape for every page
+- use a deterministic `orderBy` (add `id` as tie-breaker for high-volume feeds)
+- select only fields needed by the response/DTO
+
+### Batch cleanup by ID (`src/database/cleanup.service.ts`)
+
+Cleanup jobs select IDs in chunks (`select: { id: true }, take: batchSize`) and delete with `deleteMany({ where: { id: { in: ids } } })` in a loop. This avoids loading full rows and keeps transactions/locks small.
+
+### Targeted selects for hot paths
+
+For list/search endpoints, prefer a narrow `select` (or shared `const select = { ... } as const`) instead of returning full entities. This reduces DB I/O and response payload size, especially for property/transaction lists.
+
+## 8. Indexing guidance (practical)
+
+Before adding an index, capture the real query shape (`where`, `orderBy`, `cursor`, join keys) and validate with `EXPLAIN (ANALYZE, BUFFERS)`.
+
+Recommended index patterns for this project:
+
+- **Feed/list pagination:** index the filter columns plus sort key, e.g. `(status, deleted, createdAt DESC, id DESC)` for property feeds filtered by status/deleted and ordered by newest.
+- **Foreign-key lookups:** index FK columns used in `findMany({ where: { propertyId } })` / batch `in` queries (amenities, documents, transactions by property/user).
+- **Search/history tables:** index `(userId, lastSearched DESC)` or equivalent for per-user recent queries.
+- **Cleanup jobs:** index timestamp columns used for expiry (`expiresAt`, `lastSearched`, `createdAt`) to keep batch deletes cheap.
+
+Rules of thumb:
+- match composite index column order to the query's equality filters first, then sort column(s)
+- avoid over-indexing low-cardinality columns alone; prefer composite indexes used by real endpoints
+- re-check query plans after schema/data growth changes
+
+## 9. Quick verification commands
+
+```bash
+# Run focused tests after query refactors
+npm test -- --runInBand
+
+# Inspect generated SQL/query behavior in dev logs (Prisma slow-query/n1 detector when enabled)
+npm run start:dev
+```
