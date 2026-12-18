@@ -1,127 +1,120 @@
 # Contributing to PropChain BackEnd
 
-Thank you for helping improve PropChain! This guide explains how to contribute issues and pull requests, what we expect from branches and PRs, and how to run tests and lint locally.
+Thank you for helping improve PropChain! This guide covers the contribution workflow, local commands, and PR expectations.
 
-## 1. Report an Issue
+## 1. Report an issue
 
-If you find a bug or want to request a feature:
+Before opening a new issue:
+1. Search existing issues to avoid duplicates.
+2. Include a clear title, problem/goal, reproduction steps (for bugs), expected vs actual behavior, and relevant logs/env details.
 
-1. Search existing issues first to avoid duplicates.
-2. Open a new issue with:
-   - Clear title
-   - Description of the problem or enhancement
-   - Steps to reproduce (for bugs)
-   - Expected vs actual behavior
-   - Relevant environment, logs, or screenshots
+## 2. Branch workflow
 
-## 2. Start a Branch
+Create branches from `main`:
 
-Create branches from `main` and use a descriptive, consistent branch name:
-
-- `feature/<ticket-number>-<short-description>`
-- `bugfix/<ticket-number>-<short-description>`
-- `fix/<ticket-number>-<short-description>`
+- `feature/<issue-or-short-description>`
+- `fix/<issue-or-short-description>`
 - `chore/<short-description>`
+- `docs/<short-description>`
 
-Examples:
-
-- `feature/123-add-login-rate-limiting`
-- `bugfix/456-fix-dispute-controller-roles`
-- `chore/update-prisma-schema`
-
-Branch names should be lowercase, use hyphens, and briefly describe the change.
-
-## 3. Work on Your Change
-
-Use the existing repo scripts and conventions:
-
-- Install dependencies: `npm install`
-- Start development mode: `npm run start:dev`
-- Generate Prisma client: `npm run db:generate`
-- Run migrations locally: `npm run migrate`
-- Reset migrations when needed: `npm run migrate:reset`
-
-Keep each PR focused on a single issue or feature whenever possible.
-
-## 4. Run Tests and Lint Locally
-
-Before opening a PR, run the relevant checks:
-
-- Run all tests: `npm test`
-- Run tests in watch mode: `npm run test:watch`
-- Run test coverage: `npm run test:cov`
-- Run lint (must pass with zero warnings): `npm run lint -- --max-warnings=0`
-- Format code: `npm run format`
-
-If your change touches database schema or Prisma models, update the schema and run:
+Example:
 
 ```bash
+git checkout main
+git pull origin main
+git checkout -b fix/123-auth-refresh-validation
+```
+
+Use lowercase kebab-case branch names and keep one issue/focus per PR.
+
+## 3. Local setup
+
+```bash
+npm install
+cp .env.example .env
 npm run db:generate
 npm run migrate
+npm run start:dev
 ```
 
-## 5. Pull Request Expectations
+For Docker-based local infra, see the Docker workflow in `README.md`.
 
-When you open a PR, please include:
+## 4. Commands (lint, tests, migrations)
 
-- A descriptive title
-- A short summary of the change
-- Related issue number(s)
-- Testing steps and commands run locally
-- Any setup notes such as environment variables or migrations
-- Screenshots or API request examples when relevant
-
-A good PR should be:
-
-- Small and focused
-- Based on an up-to-date `main`
-- Passing tests and lint checks
-- Clear about the problem and the solution
-
-## 6. Review and Feedback
-
-- Link the PR to the related issue when available.
-- Keep discussion in the PR thread.
-- Address feedback promptly by updating the branch.
-- Rebase or merge `main` if needed to resolve conflicts.
-
-## 7. Pre-commit Hooks
-
-This repository uses **Husky** and **lint-staged** to enforce code quality on every commit.
-
-When you run `git commit`, the following checks execute automatically:
-
-1. **ESLint** runs with `--fix` on all staged `.ts` files
-2. **Prettier** formats all staged `.ts`, `.json`, and `.md` files
-
-If any check fails, the commit is blocked. Fix the issues before committing:
+Run the relevant checks before opening a PR:
 
 ```bash
-# Check for lint errors manually
-npm run lint
+# Lint (CI expects zero warnings)
+npm run lint -- --max-warnings=0
 
-# Fix formatting manually
+# Format
 npm run format
+
+# Unit tests
+npm test
+
+# E2E tests (when API/DB behavior changes)
+npm run test:e2e
+
+# Coverage (when useful for the change)
+npm run test:cov
 ```
 
-### Configuration Files
+Database/Prisma commands:
 
-- `.husky/pre-commit` - Runs `lint-staged` on commit
-- `.lintstagedrc.json` - Defines which tools run on which files
+```bash
+# Generate Prisma client after schema changes
+npm run db:generate
 
-## 8. Code Style and Standards
+# Apply/create migrations locally
+npm run migrate
 
-This repository uses ESLint and Prettier.
+# Reset local DB (destructive)
+npm run migrate:reset
 
-- Follow existing code patterns and module boundaries.
-- Keep naming clear and consistent.
-- Prefer small, testable changes.
-- Avoid commented-out code in production commits.
+# Seed (scoped by SEED_ENV; see README)
+npm run db:seed
+```
 
-## 9. Additional Notes
+## 5. Pull request expectations
 
-- If your change involves database migrations, include migration details in the PR.
-- If you add or update docs, link them from the PR description.
-- Make sure environment variables are not committed.
+A good PR should:
+- be small and focused (one issue/feature)
+- be based on up-to-date `main`
+- include a clear title and summary
+- link related issue(s) (e.g. `Closes #123`)
+- list what changed and why
+- include test/lint commands run locally (and results)
+- note migrations/env/config impacts when applicable
+- include screenshots or API examples for behavior/docs-visible changes when helpful
 
-Thank you for contributing to PropChain!
+Suggested PR checklist:
+
+- [ ] Branch is up to date with `main`
+- [ ] `npm run lint -- --max-warnings=0` passes
+- [ ] Relevant tests pass (`npm test` / `npm run test:e2e`)
+- [ ] Migrations/docs updated when needed
+- [ ] No secrets or `.env` values committed
+
+## 6. Review and merge
+
+- Address review feedback with follow-up commits on the same branch.
+- Rebase/merge `main` if conflicts appear.
+- Keep discussion in the PR/issue thread.
+
+## 7. Pre-commit hooks
+
+This repository uses **Husky** and **lint-staged**.
+
+On `git commit`:
+1. ESLint runs with `--fix` on staged `.ts` files
+2. Prettier formats staged `.ts`, `.json`, and `.md` files
+
+If a hook fails, fix the issue and retry the commit.
+
+## 8. Code style
+
+- Follow existing NestJS/module patterns.
+- Keep changes typed and testable.
+- Prefer small, reviewable diffs.
+- Do not commit secrets or generated credentials.

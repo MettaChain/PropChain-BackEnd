@@ -5,6 +5,39 @@ All notable changes to PropChain-BackEnd are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## Changelog Policy
+
+### When to add an entry
+- Add an entry under `## [Unreleased]` for every user-visible or operator-visible change (features, behavior changes, fixes, security patches, deprecations, removals, breaking changes).
+- Docs-only or internal refactors may be omitted unless they change setup/operations behavior.
+
+### Where to record changes
+Use these sections (Keep a Changelog):
+
+- **Added** — new features/endpoints/configuration.
+- **Changed** — behavior changes in existing functionality.
+- **Deprecated** — features still supported but scheduled for removal.
+- **Removed** — removed features/endpoints/configuration.
+- **Fixed** — bug fixes.
+- **Security** — vulnerability fixes/hardening.
+
+### Breaking changes
+- Record breaking changes under **Changed** (or **Removed**) with a bold `**BREAKING:**` prefix.
+- Include migration/upgrade steps (env vars, API contract changes, DB migration commands, rollout notes).
+- Breaking changes require a major version bump (or explicit callout before 1.0 if project policy changes).
+
+### Writing good entries
+- Write from the user's/operator's perspective.
+- Prefer one bullet per change; include PR/issue refs when available (e.g. `(#1234)`).
+- Mention affected module/endpoint/config key.
+
+Example:
+
+```md
+### Changed
+- **BREAKING:** `POST /auth/refresh` now requires a rotated refresh token. Clients must store and send the latest refresh token. (#1234)
+```
+
 ## [Unreleased]
 
 ### Added
