@@ -424,9 +424,7 @@ describe('CommissionsService', () => {
         const { data } = mockPrismaService.commission.createMany.mock.calls[0][0];
         expect(data.map((row: any) => row.amount.toString())).toEqual(['99', '99', '102']);
         expect(
-          data
-            .reduce((sum: Decimal, row: any) => sum.plus(row.amount), new Decimal(0))
-            .toString(),
+          data.reduce((sum: Decimal, row: any) => sum.plus(row.amount), new Decimal(0)).toString(),
         ).toBe('300');
         expect(data.map((row: any) => row.rate.toString())).toEqual(['0.33', '0.33', '0.34']);
         expect(data.every((row: any) => row.status === 'COMPLETED')).toBe(true);
@@ -532,10 +530,12 @@ describe('CommissionsService', () => {
           }),
         );
         expect(mockPrismaService.commission.count).toHaveBeenCalledWith({
-          agentId: 'agent-9',
-          propertyId: 'prop-1',
-          transactionId: 'tx-1',
-          status: 'COMPLETED',
+          where: {
+            agentId: 'agent-9',
+            propertyId: 'prop-1',
+            transactionId: 'tx-1',
+            status: 'COMPLETED',
+          },
         });
       });
 
@@ -678,5 +678,83 @@ describe('CommissionsService', () => {
         );
       });
     });
+  });
+});
+
+// Issue #1683 – DTO/validation edge cases for CommissionListQueryDto
+import { validate } from 'class-validator';
+import { plainToInstance } from 'class-transformer';
+import { CommissionListQueryDto, CommissionStatusDto } from './dto/commission.dto';
+
+describe('CommissionListQueryDto validation (#1683)', () => {
+  async function validateDto(plain: Record<string, unknown>) {
+    const dto = plainToInstance(CommissionListQueryDto, plain);
+    return validate(dto);
+  }
+
+  it('passes with all optional fields omitted', async () => {
+    const errors = await validateDto({});
+    expect(errors).toHaveLength(0);
+  });
+
+  it('passes with valid uuid agentId', async () => {
+    const errors = await validateDto({ agentId: '123e4567-e89b-12d3-a456-426614174000' });
+    expect(errors).toHaveLength(0);
+  });
+
+  it('fails when agentId is not a uuid', async () => {
+    const errors = await validateDto({ agentId: 'not-a-uuid' });
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors[0].property).toBe('agentId');
+  });
+
+  it('fails when propertyId is not a uuid', async () => {
+    const errors = await validateDto({ propertyId: 'bad-id' });
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors[0].property).toBe('propertyId');
+  });
+
+  it('fails when transactionId is not a uuid', async () => {
+    const errors = await validateDto({ transactionId: 'bad-id' });
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors[0].property).toBe('transactionId');
+  });
+
+  it('passes with a valid CommissionStatusDto enum value', async () => {
+    const errors = await validateDto({ status: CommissionStatusDto.COMPLETED });
+    expect(errors).toHaveLength(0);
+  });
+
+  it('fails for an invalid status value', async () => {
+    const errors = await validateDto({ status: 'UNKNOWN_STATUS' });
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors[0].property).toBe('status');
+  });
+
+  it('coerces page string to number and passes', async () => {
+    const errors = await validateDto({ page: '2' });
+    expect(errors).toHaveLength(0);
+  });
+
+  it('fails when page is below minimum (0)', async () => {
+    const errors = await validateDto({ page: 0 });
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors[0].property).toBe('page');
+  });
+
+  it('fails when limit is below minimum (0)', async () => {
+    const errors = await validateDto({ limit: 0 });
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors[0].property).toBe('limit');
+  });
+
+  it('defaults page to 1 when not provided', () => {
+    const dto = plainToInstance(CommissionListQueryDto, {});
+    expect(dto.page).toBe(1);
+  });
+
+  it('defaults limit to 20 when not provided', () => {
+    const dto = plainToInstance(CommissionListQueryDto, {});
+    expect(dto.limit).toBe(20);
   });
 });

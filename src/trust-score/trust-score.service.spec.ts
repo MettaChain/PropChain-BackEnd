@@ -273,3 +273,179 @@ describe('TrustScoreService', () => {
     });
   });
 });
+
+// Issue #1681 – boundary values and score calculation inputs
+
+describe('TrustScoreService – boundary values (#1681)', () => {
+  let service: TrustScoreService;
+  const mockPrisma = {
+    user: { findUnique: jest.fn(), update: jest.fn(), findMany: jest.fn() },
+    verificationDocument: { findFirst: jest.fn() },
+  };
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    const { Test } = await import('@nestjs/testing');
+    const { PrismaService } = await import('../database/prisma.service');
+    const module = await Test.createTestingModule({
+      providers: [TrustScoreService, { provide: PrismaService, useValue: mockPrisma }],
+    }).compile();
+    service = module.get(TrustScoreService);
+  });
+
+  const baseUser = (overrides: Record<string, unknown> = {}) => ({
+    id: 'user-boundary',
+    email: 'boundary@test.com',
+    firstName: 'B',
+    lastName: 'T',
+    phone: null,
+    isVerified: false,
+    twoFactorEnabled: false,
+    avatar: null,
+    trustScore: 0,
+    lastTrustScoreUpdate: null,
+    createdAt: new Date('2023-01-01'),
+    updatedAt: new Date(),
+    lastActivityAt: new Date(),
+    buyerTransactions: [],
+    sellerTransactions: [],
+    apiKeys: [],
+    passwordHistory: [],
+    properties: [],
+    ...overrides,
+  });
+
+  it('scores 0 for a completely fresh unverified user with no activity', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue(baseUser());
+    mockPrisma.verificationDocument.findFirst.mockResolvedValue(null);
+    mockPrisma.user.update.mockResolvedValue(baseUser());
+
+    const result = await service.calculateTrustScore('user-boundary');
+
+    expect(result.score).toBe(0);
+    expect(result.breakdown.emailVerified.score).toBe(0);
+    expect(result.breakdown.idVerified.score).toBe(0);
+    expect(result.breakdown.completedTransactions.score).toBe(0);
+  });
+
+  it('awards 10 pts for email verification alone', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue(baseUser({ isVerified: true }));
+    mockPrisma.verificationDocument.findFirst.mockResolvedValue(null);
+    mockPrisma.user.update.mockResolvedValue(baseUser({ isVerified: true }));
+
+    const result = await service.calculateTrustScore('user-boundary');
+
+    expect(result.breakdown.emailVerified.score).toBe(10);
+    expect(result.breakdown.emailVerified.maxScore).toBe(10);
+    expect(result.breakdown.emailVerified.percentage).toBe(100);
+  });
+
+  it('awards 20 pts for id verification when a document is APPROVED', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue(baseUser({ isVerified: false }));
+    mockPrisma.verificationDocument.findFirst.mockResolvedValue({
+      id: 'doc-1',
+      status: 'APPROVED',
+    });
+    mockPrisma.user.update.mockResolvedValue(baseUser());
+
+    const result = await service.calculateTrustScore('user-boundary');
+
+    expect(result.breakdown.idVerified.score).toBe(20);
+    expect(result.breakdown.idVerified.maxScore).toBe(20);
+    expect(result.breakdown.idVerified.percentage).toBe(100);
+  });
+
+  it('caps transaction score at 45 pts when user has more than 3 completed transactions', async () => {
+    const completedTx = { status: 'COMPLETED' };
+    mockPrisma.user.findUnique.mockResolvedValue(
+      baseUser({
+        buyerTransactions: [completedTx, completedTx, completedTx, completedTx],
+        sellerTransactions: [completedTx],
+      }),
+    );
+    mockPrisma.verificationDocument.findFirst.mockResolvedValue(null);
+    mockPrisma.user.update.mockResolvedValue(baseUser());
+
+    const result = await service.calculateTrustScore('user-boundary');
+
+    expect(result.breakdown.completedTransactions.score).toBe(45);
+    expect(result.breakdown.completedTransactions.maxScore).toBe(45);
+  });
+
+  it('counts exactly 1 completed buyer transaction as 15 pts', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue(
+      baseUser({ buyerTransactions: [{ status: 'COMPLETED' }] }),
+    );
+    mockPrisma.verificationDocument.findFirst.mockResolvedValue(null);
+    mockPrisma.user.update.mockResolvedValue(baseUser());
+
+    const result = await service.calculateTrustScore('user-boundary');
+
+    expect(result.breakdown.completedTransactions.score).toBe(15);
+  });
+
+  it('ignores pending transactions in the completed transaction count', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue(
+      baseUser({
+        buyerTransactions: [{ status: 'PENDING' }, { status: 'CANCELLED' }],
+      }),
+    );
+    mockPrisma.verificationDocument.findFirst.mockResolvedValue(null);
+    mockPrisma.user.update.mockResolvedValue(baseUser());
+
+    const result = await service.calculateTrustScore('user-boundary');
+
+    expect(result.breakdown.completedTransactions.score).toBe(0);
+  });
+
+  it('applies no decay when the user was active within the last month', async () => {
+    const recentActivity = new Date(Date.now() - 15 * 86400_000); // 15 days ago
+    mockPrisma.user.findUnique.mockResolvedValue(
+      baseUser({ isVerified: true, lastActivityAt: recentActivity }),
+    );
+    mockPrisma.verificationDocument.findFirst.mockResolvedValue(null);
+    mockPrisma.user.update.mockResolvedValue(baseUser());
+
+    const result = await service.calculateTrustScore('user-boundary');
+
+    expect(result.breakdown.activityDecay.percentage).toBe(100);
+  });
+
+  it('never reduces score below zero even with extreme inactivity', async () => {
+    const veryOld = new Date(Date.now() - 365 * 86400_000 * 10); // 10 years
+    mockPrisma.user.findUnique.mockResolvedValue(
+      baseUser({ isVerified: true, lastActivityAt: veryOld }),
+    );
+    mockPrisma.verificationDocument.findFirst.mockResolvedValue(null);
+    mockPrisma.user.update.mockResolvedValue(baseUser());
+
+    const result = await service.calculateTrustScore('user-boundary');
+
+    expect(result.score).toBeGreaterThanOrEqual(0);
+  });
+
+  it('records totalMaxScore as 75 regardless of inputs', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue(
+      baseUser({ isVerified: true, buyerTransactions: [{ status: 'COMPLETED' }] }),
+    );
+    mockPrisma.verificationDocument.findFirst.mockResolvedValue({ id: 'd-1', status: 'APPROVED' });
+    mockPrisma.user.update.mockResolvedValue(baseUser());
+
+    const result = await service.calculateTrustScore('user-boundary');
+
+    expect(result.breakdown.totalMaxScore).toBe(75);
+  });
+
+  it('getTrustScore triggers recalculation when lastTrustScoreUpdate is null', async () => {
+    mockPrisma.user.findUnique
+      .mockResolvedValueOnce(baseUser({ lastTrustScoreUpdate: null })) // getTrustScore lookup
+      .mockResolvedValueOnce(baseUser({ lastTrustScoreUpdate: null })); // calculateTrustScore lookup
+    mockPrisma.verificationDocument.findFirst.mockResolvedValue(null);
+    mockPrisma.user.update.mockResolvedValue(baseUser());
+
+    const result = await service.getTrustScore('user-boundary', false);
+
+    expect(mockPrisma.user.update).toHaveBeenCalled();
+    expect(result).toBeDefined();
+  });
+});
