@@ -43,6 +43,7 @@ describe('AuthController', () => {
     rotateApiKey: jest.fn(),
     revokeApiKey: jest.fn(),
     updateApiKeyPermissions: jest.fn(),
+    getApiKeyUsage: jest.fn(),
     googleOAuthLogin: jest.fn(),
     requestPasswordReset: jest.fn(),
     resetPassword: jest.fn(),
@@ -80,7 +81,9 @@ describe('AuthController', () => {
         { provide: ApiKeyAnalyticsService, useValue: apiKeyAnalytics },
         {
           provide: AuthTraceInterceptor,
-          useValue: { intercept: (_context: unknown, next: { handle: () => unknown }) => next.handle() },
+          useValue: {
+            intercept: (_context: unknown, next: { handle: () => unknown }) => next.handle(),
+          },
         },
       ],
     })
@@ -128,7 +131,10 @@ describe('AuthController', () => {
       );
 
       await expect(
-        controller.resetPassword({ token: 'bad', newPassword: 'CorrectPass1!' } as ResetPasswordDto),
+        controller.resetPassword({
+          token: 'bad',
+          newPassword: 'CorrectPass1!',
+        } as ResetPasswordDto),
       ).rejects.toThrow('Invalid or expired reset token');
     });
 
@@ -206,9 +212,13 @@ describe('AuthController', () => {
     it('passes the user and tokens to logout', async () => {
       authService.logout.mockResolvedValue({ message: 'Logged out successfully' });
 
-      await controller.logout(user, { refreshToken: 'rt' } as never, {
-        accessToken: 'at',
-      } as never);
+      await controller.logout(
+        user,
+        { refreshToken: 'rt' } as never,
+        {
+          accessToken: 'at',
+        } as never,
+      );
 
       expect(authService.logout).toHaveBeenCalledWith(user, 'rt', 'at');
     });
@@ -242,7 +252,7 @@ describe('AuthController', () => {
     });
 
     it('applies admin-only role enforcement for the 2FA force-disable route', () => {
-      const proto = AuthController.prototype as unknown as Record<string, unknown>;
+      const proto = AuthController.prototype as unknown as Record<string, object>;
       expect(Reflect.getMetadata(ROLES_KEY, proto.adminForceDisableTwoFactor)).toEqual([
         UserRole.ADMIN,
       ]);
@@ -276,7 +286,10 @@ describe('AuthController', () => {
 
     it('keeps supplied API key permissions in the validation response', () => {
       expect(
-        controller.validateApiKey({ ...user, apiKeyPermissions: ['properties:read'] } as AuthUserPayload),
+        controller.validateApiKey({
+          ...user,
+          apiKeyPermissions: ['properties:read'],
+        } as AuthUserPayload),
       ).toMatchObject({ permissions: ['properties:read'] });
     });
 
@@ -342,7 +355,7 @@ describe('AuthController', () => {
   });
 
   describe('route guards', () => {
-    const proto = AuthController.prototype as unknown as Record<string, unknown>;
+    const proto = AuthController.prototype as unknown as Record<string, object>;
 
     it('rate-limits both password reset endpoints', () => {
       expect(Reflect.getMetadata(GUARDS_METADATA, proto.requestPasswordReset)).toEqual([
@@ -361,9 +374,9 @@ describe('AuthController', () => {
 
   describe('password reset DTO validation', () => {
     it('accepts a valid reset request email', async () => {
-      expect(await validate(plainToInstance(RequestPasswordResetDto, { email: 'a@b.com' }))).toEqual(
-        [],
-      );
+      expect(
+        await validate(plainToInstance(RequestPasswordResetDto, { email: 'a@b.com' })),
+      ).toEqual([]);
     });
 
     it('rejects a malformed reset request email', async () => {

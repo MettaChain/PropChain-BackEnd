@@ -44,7 +44,11 @@ describe('RequestIdMiddleware', () => {
       idDuringNext = getCurrentRequestId();
     });
 
-    middleware.use(createRequest({ 'x-request-id': 'incoming-123' }), response as unknown as Response, next);
+    middleware.use(
+      createRequest({ 'x-request-id': 'incoming-123' }),
+      response as unknown as Response,
+      next,
+    );
 
     expect(next).toHaveBeenCalledTimes(1);
     expect(idDuringNext).toBe('incoming-123');
@@ -91,7 +95,11 @@ describe('RequestIdMiddleware', () => {
       order.push('next');
     });
 
-    middleware.use(createRequest({ 'x-request-id': 'incoming-123' }), response as unknown as Response, next);
+    middleware.use(
+      createRequest({ 'x-request-id': 'incoming-123' }),
+      response as unknown as Response,
+      next,
+    );
 
     expect(order).toEqual(['header', 'next']);
   });
@@ -103,7 +111,11 @@ describe('RequestIdMiddleware', () => {
       store = requestIdStorage.getStore();
     });
 
-    middleware.use(createRequest({ 'x-request-id': 'incoming-123' }), response as unknown as Response, next);
+    middleware.use(
+      createRequest({ 'x-request-id': 'incoming-123' }),
+      response as unknown as Response,
+      next,
+    );
 
     expect(store).toBeInstanceOf(Map);
     expect(store?.get('requestId')).toBe('incoming-123');
@@ -123,11 +135,19 @@ describe('RequestIdMiddleware', () => {
     });
     const outerNext = toNext(() => {
       outerDuringNext = getCurrentRequestId();
-      middleware.use(createRequest({ 'x-request-id': 'inner-456' }), innerResponse as unknown as Response, innerNext);
+      middleware.use(
+        createRequest({ 'x-request-id': 'inner-456' }),
+        innerResponse as unknown as Response,
+        innerNext,
+      );
       outerAfterInner = getCurrentRequestId();
     });
 
-    middleware.use(createRequest({ 'x-request-id': 'outer-123' }), outerResponse as unknown as Response, outerNext);
+    middleware.use(
+      createRequest({ 'x-request-id': 'outer-123' }),
+      outerResponse as unknown as Response,
+      outerNext,
+    );
 
     expect(innerNextCalled).toBe(true);
     expect(outerDuringNext).toBe('outer-123');

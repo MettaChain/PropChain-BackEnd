@@ -123,10 +123,16 @@ describe('NotificationsService', () => {
     });
 
     it('persists the notification, emits it over the gateway and marks it DELIVERED', async () => {
-      const result = await service.sendNotification('u1', 'Title', 'Message', 'TRANSACTION_UPDATE', {
-        transactionId: 't1',
-        status: 'COMPLETED',
-      });
+      const result = await service.sendNotification(
+        'u1',
+        'Title',
+        'Message',
+        'TRANSACTION_UPDATE',
+        {
+          transactionId: 't1',
+          status: 'COMPLETED',
+        },
+      );
 
       expect(mockPrisma.notification.create).toHaveBeenCalledWith({
         data: {
@@ -221,7 +227,7 @@ describe('NotificationsService', () => {
         perEventSettings: { TRANSACTION_UPDATE: { inApp: false } },
       });
       tx.seller.preferences = prefs({ inAppNotifications: false, smsNotifications: true });
-      tx.seller.phone = null;
+      tx.seller.phone = null as unknown as string;
       mockPrisma.transaction.findUnique.mockResolvedValue(tx);
 
       await service.handleTransactionUpdate('t1');
@@ -249,8 +255,8 @@ describe('NotificationsService', () => {
 
     it('falls back to schema defaults when a party has no preferences row', async () => {
       const tx = baseTransaction();
-      tx.buyer.preferences = null;
-      tx.seller.preferences = null;
+      tx.buyer.preferences = null as unknown as ReturnType<typeof prefs>;
+      tx.seller.preferences = null as unknown as ReturnType<typeof prefs>;
       mockPrisma.transaction.findUnique.mockResolvedValue(tx);
 
       await service.handleTransactionUpdate('t1');
@@ -288,7 +294,11 @@ describe('NotificationsService', () => {
 
   describe('deliverPending', () => {
     it('batch-marks only the notifications the gateway reports as delivered', async () => {
-      mockPrisma.notification.findMany.mockResolvedValue([{ id: 'n1' }, { id: 'n2' }, { id: 'n3' }]);
+      mockPrisma.notification.findMany.mockResolvedValue([
+        { id: 'n1' },
+        { id: 'n2' },
+        { id: 'n3' },
+      ]);
       mockGateway.sendToUser
         .mockResolvedValueOnce(true)
         .mockResolvedValueOnce(false)
@@ -318,7 +328,7 @@ describe('NotificationsService', () => {
   });
 
   describe('notification access control', () => {
-    it('marks only the owner\'s notification as read', async () => {
+    it("marks only the owner's notification as read", async () => {
       mockPrisma.notification.findUnique.mockResolvedValue({ id: 'n1', userId: 'u1' });
       mockPrisma.notification.update.mockResolvedValue({ id: 'n1', status: 'READ' });
 
@@ -330,7 +340,7 @@ describe('NotificationsService', () => {
       });
     });
 
-    it('rejects marking another user\'s notification as read', async () => {
+    it("rejects marking another user's notification as read", async () => {
       mockPrisma.notification.findUnique.mockResolvedValue({ id: 'n1', userId: 'someone-else' });
 
       await expect(service.markAsRead('n1', 'u1')).rejects.toThrow(
@@ -347,7 +357,7 @@ describe('NotificationsService', () => {
       );
     });
 
-    it('deletes only the owner\'s notification', async () => {
+    it("deletes only the owner's notification", async () => {
       mockPrisma.notification.findUnique.mockResolvedValue({ id: 'n1', userId: 'u1' });
       mockPrisma.notification.delete.mockResolvedValue({ id: 'n1' });
 
@@ -356,7 +366,7 @@ describe('NotificationsService', () => {
       expect(mockPrisma.notification.delete).toHaveBeenCalledWith({ where: { id: 'n1' } });
     });
 
-    it('rejects deleting another user\'s notification', async () => {
+    it("rejects deleting another user's notification", async () => {
       mockPrisma.notification.findUnique.mockResolvedValue({ id: 'n1', userId: 'someone-else' });
 
       await expect(service.deleteNotification('n1', 'u1')).rejects.toThrow(
@@ -365,7 +375,7 @@ describe('NotificationsService', () => {
       expect(mockPrisma.notification.delete).not.toHaveBeenCalled();
     });
 
-    it('marks all of a user\'s unread notifications as read', async () => {
+    it("marks all of a user's unread notifications as read", async () => {
       mockPrisma.notification.updateMany.mockResolvedValue({ count: 4 });
 
       await expect(service.markAllAsRead('u1')).resolves.toEqual({ count: 4 });

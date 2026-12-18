@@ -100,9 +100,9 @@ describe('PaymentService', () => {
     });
 
     it('rejects a reference that contains only markup', () => {
-      expect(() =>
-        service.create({ amount: 10, currency: 'USD', reference: '<b></b>' }),
-      ).toThrow(BadRequestException);
+      expect(() => service.create({ amount: 10, currency: 'USD', reference: '<b></b>' })).toThrow(
+        BadRequestException,
+      );
     });
   });
 
@@ -130,9 +130,9 @@ describe('PaymentService', () => {
     });
 
     it('rejects a missing reference after sanitization', () => {
-      expect(() =>
-        service.create({ amount: 10, currency: 'USD' } as CreatePaymentDto),
-      ).toThrow(new BadRequestException('reference is required'));
+      expect(() => service.create({ amount: 10, currency: 'USD' } as CreatePaymentDto)).toThrow(
+        new BadRequestException('reference is required'),
+      );
     });
   });
 

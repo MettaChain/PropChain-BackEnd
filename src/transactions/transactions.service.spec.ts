@@ -19,7 +19,20 @@ describe('TransactionsService', () => {
   let service: TransactionsService;
   let prisma: PrismaService;
 
-  const mockPrismaService = {
+  type MockPrismaService = {
+    transaction: {
+      findMany: jest.Mock;
+      count: jest.Mock;
+      findUnique: jest.Mock;
+      update: jest.Mock;
+      create: jest.Mock;
+    };
+    property: { findUnique: jest.Mock };
+    user: { findUnique: jest.Mock };
+    $transaction: jest.Mock;
+  };
+
+  const mockPrismaService: MockPrismaService = {
     transaction: {
       findMany: jest.fn(),
       count: jest.fn(),
@@ -33,7 +46,7 @@ describe('TransactionsService', () => {
     user: {
       findUnique: jest.fn(),
     },
-    $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(mockPrismaService)),
+    $transaction: jest.fn((cb: (tx: MockPrismaService) => unknown) => cb(mockPrismaService)),
   };
 
   const mockBlockchainService = {
