@@ -558,7 +558,11 @@ describe('AuditedEnvelopeInterceptor', () => {
 });
 ```
 
-## 9. Checklist before submitting an extension interceptor
+## 9. Working example
+
+[`api-extensions/examples/interceptor/`](../examples/interceptor/README.md) contains a complete, tested `ResponseEnvelopeInterceptor` demonstrating the response envelope (`map`), timing logs (`tap`), and `timeout`/`catchError` error mapping — including a configurable `timeoutMs` constructor argument.
+
+## 10. Checklist before submitting an extension interceptor
 
 - [ ] Provider is `@Injectable()` and registered once (avoid duplicate global + controller registration unless idempotent).
 - [ ] `next.handle()` is returned, never subscribed to manually.

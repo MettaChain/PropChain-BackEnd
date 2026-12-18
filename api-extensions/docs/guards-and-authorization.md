@@ -337,7 +337,11 @@ it('lets an ADMIN bypass ownership', async () => {
 });
 ```
 
-## 7. Checklist
+## 7. Working example
+
+[`api-extensions/examples/guard/`](../examples/guard/README.md) contains a complete, tested `PermissionGuard` + `@RequirePermission` decorator demonstrating metadata precedence, 401/403 handling and multi-permission checks.
+
+## 8. Checklist
 
 - [ ] Guards implement `CanActivate`, are `@Injectable()`, and are listed in module `providers` (or bound with `APP_GUARD`).
 - [ ] Authentication guard runs before guards that read `request.authUser`.
