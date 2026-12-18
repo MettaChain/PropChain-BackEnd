@@ -296,6 +296,10 @@ export class I18nService implements OnModuleInit {
     const segments = key.split('.');
     let cursor: unknown = catalogue;
     for (const segment of segments) {
+      // Arrays are leaf values: dotted segments must not index into them.
+      if (Array.isArray(cursor)) {
+        return undefined;
+      }
       if (cursor && typeof cursor === 'object' && segment in (cursor as Record<string, unknown>)) {
         cursor = (cursor as Record<string, unknown>)[segment];
       } else {

@@ -8,6 +8,7 @@ import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { CacheService } from './cache.service';
 import { CacheMonitoringService } from './cache-monitoring.service';
 import { Cache } from 'cache-manager';
+import { CACHE_KEYS, CACHE_TTL } from './cache.config';
 import { CacheOperationStatus } from './cache.types';
 
 describe('CacheService', () => {
@@ -309,11 +310,16 @@ describe('CacheService', () => {
     });
 
     it('should return error result when tag invalidation fails', async () => {
+      // Seed the tag so invalidation performs real deletions that can fail.
+      cacheManager.set.mockResolvedValue(undefined);
+      await service.set('tagged-key', { id: 1 }, 60, 'test-tag');
+
       const error = new Error('Tag invalidation failed');
       cacheManager.del.mockRejectedValue(error);
 
       const result = await service.invalidateByTag('test-tag');
 
+      expect(cacheManager.del).toHaveBeenCalledWith('tagged-key');
       expect(result.status).toBe(CacheOperationStatus.ERROR);
       expect(result.error).toBe('Tag invalidation failed');
       expect(monitoringService.recordError).toHaveBeenCalled();
@@ -406,6 +412,151 @@ describe('CacheService', () => {
     it('delLegacy should resolve without error', async () => {
       cacheManager.del.mockResolvedValue(true);
       await expect(service.delLegacy('key')).resolves.toBeUndefined();
+    });
+  });
+
+  // Issue #1669 – Redis keying / TTL / invalidation regressions.
+  describe('TTL handling (issue #1669)', () => {
+    it('converts seconds-based TTLs into milliseconds for the Keyv store', async () => {
+      cacheManager.set.mockResolvedValue(undefined);
+      await service.set('user:1', { id: 1 }, 30);
+      expect(cacheManager.set).toHaveBeenCalledWith('user:1', { id: 1 }, 30 * 1000);
+    });
+
+    it('applies the documented MEDIUM default TTL when none is given', async () => {
+      cacheManager.set.mockResolvedValue(undefined);
+      await service.set('user:1', { id: 1 });
+      expect(cacheManager.set).toHaveBeenCalledWith('user:1', { id: 1 }, CACHE_TTL.MEDIUM * 1000);
+    });
+
+    it('applies cache-config TTLs when warming featured properties and the leaderboard', async () => {
+      cacheManager.set.mockResolvedValue(undefined);
+      const featured = [{ id: 'p1' }];
+      await service.warmFeaturedPropertiesCache(async () => featured);
+      expect(cacheManager.set).toHaveBeenCalledWith(
+        CACHE_KEYS.PROPERTIES_FEATURED,
+        featured,
+        CACHE_TTL.FEATURED_PROPERTIES * 1000,
+      );
+
+      const leaderboard = [{ userId: 'u1', score: 10 }];
+      await service.warmTrustScoreLeaderboardCache(async () => leaderboard);
+      expect(cacheManager.set).toHaveBeenCalledWith(
+        CACHE_KEYS.TRUST_SCORES_LEADERBOARD,
+        leaderboard,
+        CACHE_TTL.LEADERBOARD * 1000,
+      );
+    });
+
+    it('reports a warm-up failure without throwing when the factory rejects', async () => {
+      const result = await service.warmFeaturedPropertiesCache(async () => {
+        throw new Error('db down');
+      });
+      expect(result.status).toBe(CacheOperationStatus.ERROR);
+      expect(monitoringService.recordError).toHaveBeenCalled();
+    });
+  });
+
+  describe('domain invalidation key sets (issue #1669)', () => {
+    it('invalidates every user-scoped cache key', async () => {
+      cacheManager.del.mockResolvedValue(true);
+      await service.invalidateUserCache('user-9');
+      const deleted = cacheManager.del.mock.calls.map(([key]) => key);
+      expect(deleted).toEqual([
+        CACHE_KEYS.USER_BY_ID('user-9'),
+        CACHE_KEYS.DASHBOARD_STATS('user-9'),
+        CACHE_KEYS.DASHBOARD_ANALYTICS('user-9'),
+        CACHE_KEYS.TRUST_SCORE('user-9'),
+        CACHE_KEYS.SESSIONS_BY_USER('user-9'),
+        CACHE_KEYS.AUTH_TOKENS('user-9'),
+      ]);
+    });
+
+    it('invalidates list keys plus the specific property key when a property id is given', async () => {
+      cacheManager.del.mockResolvedValue(true);
+      await service.invalidatePropertyCache('prop-1');
+      expect(cacheManager.del.mock.calls.map(([key]) => key)).toEqual([
+        CACHE_KEYS.PROPERTIES_LIST,
+        CACHE_KEYS.PROPERTIES_FEATURED,
+        CACHE_KEYS.PROPERTY_BY_ID('prop-1'),
+      ]);
+    });
+
+    it('invalidates only list keys when no property id is given', async () => {
+      cacheManager.del.mockResolvedValue(true);
+      await service.invalidatePropertyCache();
+      expect(cacheManager.del.mock.calls.map(([key]) => key)).toEqual([
+        CACHE_KEYS.PROPERTIES_LIST,
+        CACHE_KEYS.PROPERTIES_FEATURED,
+      ]);
+    });
+
+    it('invalidates dashboard stats and analytics keys', async () => {
+      cacheManager.del.mockResolvedValue(true);
+      await service.invalidateDashboardCache('user-9');
+      expect(cacheManager.del.mock.calls.map(([key]) => key)).toEqual([
+        CACHE_KEYS.DASHBOARD_STATS('user-9'),
+        CACHE_KEYS.DASHBOARD_ANALYTICS('user-9'),
+      ]);
+    });
+
+    it('invalidates the leaderboard plus the user trust score when a user id is given', async () => {
+      cacheManager.del.mockResolvedValue(true);
+      await service.invalidateTrustScoreCache('user-9');
+      expect(cacheManager.del.mock.calls.map(([key]) => key)).toEqual([
+        CACHE_KEYS.TRUST_SCORES_LEADERBOARD,
+        CACHE_KEYS.TRUST_SCORE('user-9'),
+      ]);
+    });
+
+    it('invalidates only the leaderboard when no user id is given', async () => {
+      cacheManager.del.mockResolvedValue(true);
+      await service.invalidateTrustScoreCache();
+      expect(cacheManager.del.mock.calls.map(([key]) => key)).toEqual([
+        CACHE_KEYS.TRUST_SCORES_LEADERBOARD,
+      ]);
+    });
+  });
+
+  describe('tag map lifecycle (issue #1669)', () => {
+    it('groups tagged keys and removes the whole tag on invalidation', async () => {
+      cacheManager.set.mockResolvedValue(undefined);
+      cacheManager.del.mockResolvedValue(true);
+
+      await service.set('property:1', { id: 1 }, 60, 'properties');
+      await service.set('property:2', { id: 2 }, 60, 'properties');
+      await service.set('user:1', { id: 1 }, 60, 'users');
+
+      const result = await service.invalidateByTag('properties');
+      expect(result.status).toBe(CacheOperationStatus.SUCCESS);
+      const deleted = cacheManager.del.mock.calls.map(([key]) => key);
+      expect(deleted).toEqual(expect.arrayContaining(['property:1', 'property:2']));
+      expect(deleted).not.toContain('user:1');
+
+      // The tag is consumed: a second invalidation deletes nothing.
+      cacheManager.del.mockClear();
+      const second = await service.invalidateByTag('properties');
+      expect(second.status).toBe(CacheOperationStatus.SUCCESS);
+      expect(cacheManager.del).not.toHaveBeenCalled();
+    });
+
+    it('succeeds without deletions for an unknown tag', async () => {
+      const result = await service.invalidateByTag('never-used');
+      expect(result.status).toBe(CacheOperationStatus.SUCCESS);
+      expect(cacheManager.del).not.toHaveBeenCalled();
+    });
+
+    it('clear() also resets the internal tag map', async () => {
+      cacheManager.set.mockResolvedValue(undefined);
+      cacheManager.del.mockResolvedValue(true);
+
+      await service.set('property:1', { id: 1 }, 60, 'properties');
+      await service.clear();
+
+      cacheManager.del.mockClear();
+      const result = await service.invalidateByTag('properties');
+      expect(result.status).toBe(CacheOperationStatus.SUCCESS);
+      expect(cacheManager.del).not.toHaveBeenCalled();
     });
   });
 });

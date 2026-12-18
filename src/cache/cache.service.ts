@@ -192,7 +192,9 @@ export class CacheService {
       }
 
       // If cache error, still try factory but report the error
+      let reportedError: string | undefined;
       if (cacheResult.status === CacheOperationStatus.ERROR) {
+        reportedError = cacheResult.error;
         this.logger.warn(
           `Cache error for key ${key}, falling back to factory: ${cacheResult.error}`,
         );
@@ -204,10 +206,13 @@ export class CacheService {
 
       if (setResult.status === CacheOperationStatus.ERROR) {
         this.logger.warn(`Failed to cache value for key ${key}: ${setResult.error}`);
-        return { data: value, source: 'factory', error: setResult.error };
+        reportedError ??= setResult.error;
+        return { data: value, source: 'factory', error: reportedError };
       }
 
-      return { data: value, source: 'factory' };
+      return reportedError
+        ? { data: value, source: 'factory', error: reportedError }
+        : { data: value, source: 'factory' };
     } catch (error) {
       this.logger.error(`Error in getOrSet for key ${key}:`, error);
       this.cacheMonitoringService.recordError();
@@ -395,8 +400,17 @@ export class CacheService {
   }> {
     const start = Date.now();
     try {
-      // Test connectivity with a simple get operation
-      await this.get('__health_check__');
+      // Test connectivity with a simple get operation. A typed ERROR result
+      // means the underlying Redis call failed even though get() does not
+      // throw — surface it as a disconnection instead of reporting healthy.
+      const probe = await this.get('__health_check__');
+      if (probe.status === CacheOperationStatus.ERROR) {
+        return {
+          connected: false,
+          latencyMs: Date.now() - start,
+          error: probe.error,
+        };
+      }
       const latency = Date.now() - start;
 
       // Get additional stats if available
