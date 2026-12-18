@@ -18,7 +18,7 @@ export class RolesGuard implements CanActivate {
     }
 
     const request = context.switchToHttp().getRequest();
-    const user: AuthUserPayload = request.authUser;
+    const user: AuthUserPayload | undefined = request.authUser ?? request.user;
 
     if (!user || !user.role) {
       throw new ForbiddenException('User role not found');

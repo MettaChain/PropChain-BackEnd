@@ -21,13 +21,18 @@ import {
 } from './dto/tour-request.dto';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { UserRole } from '../types/prisma.types';
 
 @ApiTags('open-house')
 @Controller('open-house')
 export class OpenHouseController {
   constructor(private readonly openHouseService: OpenHouseService) {}
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.AGENT, UserRole.ADMIN)
   @Post()
   @ApiOperation({ summary: 'Create an open house event' })
   create(@Body() dto: CreateOpenHouseDto) {
@@ -40,6 +45,8 @@ export class OpenHouseController {
     return this.openHouseService.findOne(id);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.AGENT, UserRole.ADMIN)
   @Patch(':id/cancel')
   @ApiOperation({ summary: 'Cancel an open house event' })
   cancel(@Param('id') id: string) {
@@ -81,7 +88,8 @@ export class OpenHouseController {
     return this.openHouseService.getMyTourRequests(user.id);
   }
 
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.AGENT, UserRole.ADMIN)
   @Get('tours/agent/list')
   @ApiOperation({ summary: 'List tour requests assigned to agent' })
   getAgentTourRequests(@CurrentUser() user: any) {
@@ -90,7 +98,8 @@ export class OpenHouseController {
 
   // ─── Agent Availability ──────────────────────────────────────────────────
 
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.AGENT, UserRole.ADMIN)
   @Post('availability')
   @ApiOperation({ summary: 'Set agent availability for tours' })
   setAvailability(@CurrentUser() user: any, @Body() dto: CreateAgentAvailabilityDto) {
@@ -103,7 +112,8 @@ export class OpenHouseController {
     return this.openHouseService.getAgentAvailability(agentId);
   }
 
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.AGENT, UserRole.ADMIN)
   @Delete('availability/:id')
   @ApiOperation({ summary: 'Remove agent availability slot' })
   removeAvailability(@Param('id') id: string) {

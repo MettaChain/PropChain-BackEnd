@@ -2,8 +2,11 @@ import { Controller, Get, Query, UseGuards } from '@nestjs/common';
 import { ActivityLogService } from './activity-log.service';
 import { GetActivityLogsDto } from './dto/activity-log.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AuthUserPayload } from '../auth/types/auth-user.type';
+import { UserRole } from '../types/prisma.types';
 
 @UseGuards(JwtAuthGuard)
 @Controller('users/activity-logs')
@@ -17,7 +20,8 @@ export class ActivityLogController {
 }
 
 // Admin controller for viewing all activity logs
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(UserRole.ADMIN)
 @Controller('admin/activity-logs')
 export class AdminActivityLogController {
   constructor(private readonly activityLogService: ActivityLogService) {}

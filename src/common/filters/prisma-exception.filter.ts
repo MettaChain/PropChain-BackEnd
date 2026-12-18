@@ -1,12 +1,14 @@
 import { ExceptionFilter, Catch, ArgumentsHost, HttpStatus, Logger } from '@nestjs/common';
-import { Request, Response } from 'express';
+import { Response } from 'express';
 import { Prisma } from '@prisma/client';
 import { I18nService, SupportedLanguage } from '../../i18n/i18n.service';
 import { buildErrorResponse, extractTraceId } from '../contracts/error-response';
-
-interface AuthenticatedUserShape {
-  languagePreference?: string | null;
-}
+import {
+  devOnlyStack,
+  FilterRequest,
+  resolveRequestLanguage,
+  resolveRequestPath,
+} from './filter-utils';
 
 type LocalisedLabel = { status: HttpStatus; message: string; errors?: Record<string, string> };
 
@@ -19,18 +21,19 @@ export class PrismaExceptionFilter implements ExceptionFilter {
   catch(exception: Prisma.PrismaClientKnownRequestError, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
-    const request = ctx.getRequest<Request & { user?: AuthenticatedUserShape }>();
+    const request = ctx.getRequest<FilterRequest>();
 
-    const language = this.resolveLanguage(request);
+    const language = resolveRequestLanguage(this.i18n, request);
     const local = this.localise(exception, language);
     const status = local?.status ?? HttpStatus.INTERNAL_SERVER_ERROR;
+    const path = resolveRequestPath(request);
 
     if (!local) {
       this.logger.error(`Unhandled Prisma error: ${exception.code}`, exception.stack);
     }
 
     this.logger.error(
-      `Prisma Exception: ${exception.code} - ${local?.message ?? ''} - ${request.url} - Stack: ${exception.stack}`,
+      `Prisma Exception: ${exception.code} - ${local?.message ?? ''} - ${path} - Stack: ${exception.stack}`,
     );
 
     response.status(status).json(
@@ -39,31 +42,16 @@ export class PrismaExceptionFilter implements ExceptionFilter {
         message: local?.message ?? this.i18n.tFor('common.internal_server_error', language),
         details: local?.errors,
         traceId: extractTraceId(request),
-        path: request.url,
+        path,
         language,
         legacy: {
           // Legacy aliases kept for existing consumers.
           errors: local?.errors,
           prismaCode: process.env.NODE_ENV === 'development' ? exception.code : undefined,
-          stack: process.env.NODE_ENV === 'development' ? exception.stack : undefined,
+          stack: devOnlyStack(exception),
         },
       }),
     );
-  }
-
-  private resolveLanguage(request: Request & { user?: AuthenticatedUserShape }): SupportedLanguage {
-    const explicitOverride =
-      typeof request.headers['x-language'] === 'string'
-        ? (request.headers['x-language'] as string)
-        : undefined;
-    const fromHeader =
-      typeof request.headers['accept-language'] === 'string'
-        ? (request.headers['accept-language'] as string)
-        : undefined;
-    return this.i18n.resolveLanguage({
-      userPreference: request.user?.languagePreference ?? explicitOverride ?? null,
-      acceptLanguageHeader: fromHeader,
-    });
   }
 
   private localise(

@@ -1,0 +1,31 @@
+#!/bin/sh
+set -e
+
+# Allow explicit opt-out in CI or emergency workflows (backward-compatible with HUSKY=0).
+if [ "${HUSKY:-}" = "0" ] || [ "${SKIP_GIT_HOOKS:-}" = "1" ] || [ "${SKIP_PRE_PUSH:-}" = "1" ]; then
+  echo "[husky:pre-push] Skipped via environment override."
+  exit 0
+fi
+
+echo "[husky:pre-push] Checking TypeScript strict configuration..."
+node scripts/check-tsconfig-strict.js
+
+if [ ! -d "./node_modules" ]; then
+  echo "[husky:pre-push] Error: node_modules not found. Run 'npm install' before pushing." >&2
+  exit 1
+fi
+
+echo "[husky:pre-push] Running TypeScript type-check (tsc --noEmit)..."
+if [ -x "./node_modules/.bin/tsc" ]; then
+  ./node_modules/.bin/tsc --noEmit
+else
+  npx --no-install tsc --noEmit
+fi
+
+if [ "${PRE_PUSH_SKIP_TESTS:-}" = "1" ]; then
+  echo "[husky:pre-push] Skipping unit tests (PRE_PUSH_SKIP_TESTS=1)."
+  exit 0
+fi
+
+echo "[husky:pre-push] Running unit tests..."
+npm test -- --bail

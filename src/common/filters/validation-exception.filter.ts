@@ -1,45 +1,37 @@
 import { ExceptionFilter, Catch, ArgumentsHost, BadRequestException, Logger } from '@nestjs/common';
-import { Request, Response } from 'express';
+import { Response } from 'express';
 import { I18nService, SupportedLanguage } from '../../i18n/i18n.service';
 import {
   buildErrorResponse,
+  ErrorCode,
   extractTraceId,
   statusCodeToErrorCode,
 } from '../contracts/error-response';
+import {
+  devOnlyStack,
+  FilterRequest,
+  resolveRequestLanguage,
+  resolveRequestPath,
+  translateLabelIfKey,
+} from './filter-utils';
 
-interface StandardizedValidationError {
+export interface StandardizedValidationError {
   field: string;
   message: string;
   code: string;
   constraints?: Record<string, string>;
 }
 
-interface AuthenticatedUserShape {
-  languagePreference?: string | null;
-}
+type BadRequestResponseObject = {
+  message?: unknown;
+  code?: ErrorCode;
+  details?: unknown;
+  errors?: unknown;
+};
 
 /**
  * Catches `BadRequestException` (HTTP 400) errors and transforms them into the
- * canonical error envelope (Issue #1298):
- *
- * ```json
- * {
- *   "success": false,
- *   "statusCode": 400,
- *   "code": "VALIDATION_ERROR",
- *   "message": "Validation failed",
- *   "details": [
- *     { "field": "email", "message": "email must be a valid email", "code": "IS_EMAIL", "constraints": { "is_email": "email must be a valid email" } }
- *   ],
- *   "traceId": "0f9c7b1e-...",
- *   "timestamp": "2026-09-29T12:00:00.000Z",
- *   "path": "/api/v2/auth/register",
- *   "language": "en",
- *   "errors": [ ... ] // legacy alias of `details`
- * }
- * ```
- *
- * @see https://github.com/MettaChain/PropChain-BackEnd/issues/1298
+ * canonical error envelope (`ErrorResponse`).
  */
 @Catch(BadRequestException)
 export class ValidationExceptionFilter implements ExceptionFilter {
@@ -50,79 +42,70 @@ export class ValidationExceptionFilter implements ExceptionFilter {
   catch(exception: BadRequestException, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
-    const request = ctx.getRequest<Request & { user?: AuthenticatedUserShape }>();
+    const request = ctx.getRequest<FilterRequest>();
 
     const status = exception.getStatus();
     const exceptionResponse = exception.getResponse();
-    const language = this.resolveLanguage(request);
+    const language = resolveRequestLanguage(this.i18n, request);
     const traceId = extractTraceId(request);
+    const path = resolveRequestPath(request);
 
-    // Determine whether this is a validation error (thrown by ValidationPipe)
-    // or a regular BadRequestException with a string message.
-    let details: StandardizedValidationError[] | undefined;
+    let details: unknown;
     let message: string;
+    let code: ErrorCode;
 
     if (this.isValidationErrorResponse(exceptionResponse)) {
-      const rawErrors = (exceptionResponse as { message: string[] }).message;
+      const rawErrors = exceptionResponse.message;
       details = this.standardize(rawErrors, language);
       message = this.i18n.tFor('common.validation_failed', language);
+      code = 'VALIDATION_ERROR';
+    } else if (typeof exceptionResponse === 'string') {
+      message = translateLabelIfKey(this.i18n, exceptionResponse, language);
+      code = statusCodeToErrorCode(status);
     } else {
-      // For non-validation BadRequestExceptions, keep a consistent envelope
-      // with a single localised message and no details.
-      const rawMessage =
-        typeof exceptionResponse === 'string'
-          ? exceptionResponse
-          : ((exceptionResponse as { message?: string }).message ?? 'Bad Request');
-
-      message = this.translateIfI18nKey(rawMessage, language);
+      const obj = (exceptionResponse ?? {}) as BadRequestResponseObject;
+      const fallback = this.i18n.tFor(`http.${status}`, language);
+      const rawMessage = obj.message ?? fallback;
+      message = translateLabelIfKey(this.i18n, String(rawMessage), language);
+      details = obj.details ?? obj.errors;
+      code = typeof obj.code === 'string' ? obj.code : statusCodeToErrorCode(status);
     }
 
     const envelope = buildErrorResponse({
       statusCode: status,
-      code: details ? 'VALIDATION_ERROR' : statusCodeToErrorCode(status),
+      code,
       message,
       details,
       traceId,
-      path: request.url,
+      path,
       language,
-      // Legacy alias kept for existing consumers; `errors` mirrors `details`.
-      legacy: details ? { errors: details } : undefined,
+      legacy: {
+        // Legacy alias kept for existing consumers; `errors` mirrors `details`.
+        errors: details,
+        stack: devOnlyStack(exception),
+      },
     });
 
-    this.logger.error(`Validation Exception: ${status} - ${message} - ${request.url}`);
+    this.logger.error(`Validation Exception: ${status} - ${message} - ${path}`);
 
     response.status(status).json(envelope);
   }
 
-  /**
-   * Transforms class-validator constraint messages into a standardized array.
-   *
-   * Each entry maps to `{ field, message, code, constraints }`.
-   * Field names remain camelCase by default (class-validator uses the DTO property name).
-   */
   private standardize(
     rawMessages: string[],
     language: SupportedLanguage,
   ): StandardizedValidationError[] {
     return rawMessages.map((raw) => {
-      const parsed = this.parseValidationMessage(raw);
+      const parsed = this.parseValidationMessage(String(raw));
       return {
         field: parsed.field,
-        message: this.translateIfI18nKey(parsed.message, language),
+        message: translateLabelIfKey(this.i18n, parsed.message, language),
         code: parsed.code,
         constraints: parsed.constraints,
       };
     });
   }
 
-  /**
-   * Attempts to extract `field`, `code`, and `message` from a class-validator
-   * constraint string.
-   *
-   * Examples:
-   *   "email must be a valid email" → { field: "email", code: "IS_EMAIL", message: "email must be a valid email" }
-   *   "password must be longer than or equal to 8 characters" → { field: "password", code: "MIN_LENGTH", message: "..." }
-   */
   private parseValidationMessage(raw: string): {
     field: string;
     code: string;
@@ -130,9 +113,7 @@ export class ValidationExceptionFilter implements ExceptionFilter {
     constraints?: Record<string, string>;
   } {
     const parts = raw.split(' ');
-    const field = parts[0] ?? 'unknown';
-
-    // Heuristic: derive a code from the message pattern
+    const field = parts[0] || 'unknown';
     const code = this.inferCode(raw);
 
     return {
@@ -143,9 +124,6 @@ export class ValidationExceptionFilter implements ExceptionFilter {
     };
   }
 
-  /**
-   * Infers a validation error code from a class-validator constraint message.
-   */
   private inferCode(message: string): string {
     const lower = message.toLowerCase();
     if (lower.includes('must be a valid email') || lower.includes('must be an email'))
@@ -170,8 +148,8 @@ export class ValidationExceptionFilter implements ExceptionFilter {
     if (lower.includes('must be an integer')) return 'IS_INT';
     if (lower.includes('must be less than') || lower.includes('must be smaller')) return 'MAX';
     if (lower.includes('must be greater than') || lower.includes('must be larger')) return 'MIN';
-    if (lower.includes('must contain')) return 'CONTAINS';
     if (lower.includes('must not contain')) return 'NOT_CONTAINS';
+    if (lower.includes('must contain')) return 'CONTAINS';
     if (lower.includes('must be defined')) return 'IS_DEFINED';
     if (lower.includes('should not exist') || lower.includes('must not exist')) return 'NOT_EXISTS';
     if (lower.includes('must be a valid phone')) return 'IS_PHONE_NUMBER';
@@ -201,28 +179,5 @@ export class ValidationExceptionFilter implements ExceptionFilter {
       'message' in exceptionResponse &&
       Array.isArray((exceptionResponse as { message: unknown }).message)
     );
-  }
-
-  private translateIfI18nKey(text: string, language: SupportedLanguage): string {
-    if (/^[a-z]+(\.[a-z_]+)+$/i.test(text) && text !== language) {
-      const resolved = this.i18n.tFor(text, language);
-      if (resolved !== text) return resolved;
-    }
-    return text;
-  }
-
-  private resolveLanguage(request: Request & { user?: AuthenticatedUserShape }): SupportedLanguage {
-    const explicitOverride =
-      typeof request.headers['x-language'] === 'string'
-        ? (request.headers['x-language'] as string)
-        : undefined;
-    const fromHeader =
-      typeof request.headers['accept-language'] === 'string'
-        ? (request.headers['accept-language'] as string)
-        : undefined;
-    return this.i18n.resolveLanguage({
-      userPreference: request.user?.languagePreference ?? explicitOverride ?? null,
-      acceptLanguageHeader: fromHeader,
-    });
   }
 }
