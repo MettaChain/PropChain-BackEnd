@@ -9,6 +9,16 @@ on:
 permissions:
   contents: read
 
+# Issue #1714 – Safe npm dependency caching across CI jobs.
+# Security/operational impact:
+# - Uses `actions/setup-node@v4` with `cache: 'npm'` and explicit `cache-dependency-path: package-lock.json`
+#   so only the npm download cache (`~/.npm`) is cached, keyed by runner OS, Node version, and lockfile hash.
+# - Never caches `node_modules` directly, ensuring `npm ci` always verifies lockfile integrity hashes and
+#   rebuilds native binaries cleanly without cross-run state leakage or cache-poisoning risk.
+# - Uses `npm ci --prefer-offline --no-audit --no-fund` to avoid redundant registry round-trips on cache hits
+#   (vulnerability auditing remains enforced by `.github/workflows/dependency-audit.yml`).
+# - Preserves all existing job IDs, Node 20 runtime, and lockfile-based installs for backward compatibility.
+
 jobs:
   # Issue #1709 – Scoped, non-mutating code quality checks (tsconfig strictness, ESLint, Prettier).
   # Security/operational impact:
@@ -18,16 +28,17 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
 
     - name: Setup Node.js
-      uses: actions/setup-node@v3
+      uses: actions/setup-node@v4
       with:
         node-version: '20'
         cache: 'npm'
+        cache-dependency-path: package-lock.json
 
     - name: Install dependencies
-      run: npm ci
+      run: npm ci --prefer-offline --no-audit --no-fund
 
     # Fail if tsconfig.json / tsconfig.app.json weaken strict mode
     - name: Check TypeScript strict flags
@@ -73,16 +84,17 @@ jobs:
           --health-retries 5
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
 
     - name: Setup Node.js
-      uses: actions/setup-node@v3
+      uses: actions/setup-node@v4
       with:
         node-version: '20'
         cache: 'npm'
+        cache-dependency-path: package-lock.json
 
     - name: Install dependencies
-      run: npm ci
+      run: npm ci --prefer-offline --no-audit --no-fund
 
     # Issue #923 – Detect destructive migration changes before they reach production
     - name: Validate migrations for destructive changes
@@ -145,16 +157,17 @@ jobs:
           --health-retries 5
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
 
     - name: Setup Node.js
-      uses: actions/setup-node@v3
+      uses: actions/setup-node@v4
       with:
         node-version: '20'
         cache: 'npm'
+        cache-dependency-path: package-lock.json
 
     - name: Install dependencies
-      run: npm ci
+      run: npm ci --prefer-offline --no-audit --no-fund
 
     - name: Generate Prisma Client
       run: npm run db:generate
@@ -237,16 +250,17 @@ jobs:
           --health-retries 5
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
 
     - name: Setup Node.js
-      uses: actions/setup-node@v3
+      uses: actions/setup-node@v4
       with:
         node-version: '20'
         cache: 'npm'
+        cache-dependency-path: package-lock.json
 
     - name: Install dependencies
-      run: npm ci
+      run: npm ci --prefer-offline --no-audit --no-fund
 
     - name: Generate Prisma Client
       run: npm run db:generate
@@ -301,16 +315,17 @@ jobs:
     needs: [lint, validate-migrations, test, version-drift-detection]
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
 
     - name: Setup Node.js
-      uses: actions/setup-node@v3
+      uses: actions/setup-node@v4
       with:
         node-version: '20'
         cache: 'npm'
+        cache-dependency-path: package-lock.json
 
     - name: Install dependencies
-      run: npm ci
+      run: npm ci --prefer-offline --no-audit --no-fund
 
     - name: Build application
       run: npm run build

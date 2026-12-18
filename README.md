@@ -594,7 +594,7 @@ Status: ✅ imported by `AppModule` (directly or transitively) · ⚠️ code ex
 | `versioning`          | API versioning & deprecation headers                                            | n/a                                   | ✅     | [API versioning](docs/API_VERSIONING.md)                                                                                                          |
 | `webhooks`            | Outbound signed webhooks with retry/backoff                                     | `/webhooks`                           | ⚠️     | [README](src/webhooks/README.md)                                                                                                                  |
 
-More guides: [DEVELOPMENT.md](docs/DEVELOPMENT.md), [SECURITY.md](docs/SECURITY.md), [LOAD_TESTS.md](docs/LOAD_TESTS.md), [Rate-limit incident runbook](docs/INCIDENT_RUNBOOK_RATE_LIMIT.md), [CHANGELOG guide](docs/CHANGELOG_GUIDE.md).
+More guides: [DEVELOPMENT.md](docs/DEVELOPMENT.md), [SECURITY.md](docs/SECURITY.md), [LOAD_TESTS.md](docs/LOAD_TESTS.md), [Deployment runbook](docs/DEPLOYMENT_RUNBOOK.md), [Incident runbook](docs/INCIDENT_RUNBOOK.md), [Rate-limit incident runbook](docs/INCIDENT_RUNBOOK_RATE_LIMIT.md), [CHANGELOG guide](docs/CHANGELOG_GUIDE.md).
 
 ### Realtime Analytics Feed
 
@@ -688,6 +688,7 @@ Module-specific variables (fraud, webhooks, SMS, backups, cache, audit archive) 
 All jobs use Node 20 and minimal read-only `GITHUB_TOKEN` permissions (`contents: read`). The deploy jobs are **placeholders** (`echo` only). No real deployment is automated yet.
 
 **CI Operational & Security Notes:**
+- **npm Dependency Caching (`ci.yml`)**: All Node jobs use `actions/setup-node@v4` with `cache: 'npm'` pinned to `cache-dependency-path: package-lock.json` and `npm ci --prefer-offline --no-audit --no-fund`, caching only `~/.npm` (never `node_modules`) so lockfile integrity verification and native builds remain safe and deterministic.
 - **Lint & Format (`lint` job)**: Uses non-mutating `npm run lint:check` and `npm run format:check` so CI never silently alters tracked files; developers can still run `npm run lint` and `npm run format` locally to auto-fix issues.
 - **Migration Safety (`validate-migrations` job)**: Validates `prisma/schema.prisma`, scans SQL for destructive DDL/DML, and applies all migrations from scratch against an isolated ephemeral Postgres 15 container (`prisma migrate deploy` + `prisma migrate status`) so broken or out-of-order migrations fail before deployment without touching shared databases.
 - **Dependency Vulnerability Scanning (`dependency-audit.yml`)**: Enforces a blocking `high`/`critical` audit gate on production dependencies (`--omit=dev`) to prevent shipping exploitable runtime packages while avoiding dev-tooling false positives, and uploads the full `npm-audit-report.json` artifact for 30 days.
@@ -722,6 +723,8 @@ npm run start:prod
 
 Runtime requirements beyond Node: PostgreSQL, Redis (cache, presence, BullMQ), and `pg_dump`/`psql` on the PATH if backups are used.
 
+For step-by-step production deployment, migration, rollback, smoke-test, and outage recovery procedures, see [Deployment Runbook](docs/DEPLOYMENT_RUNBOOK.md) and [Incident Runbook](docs/INCIDENT_RUNBOOK.md).
+
 ## 📝 API Endpoints
 
 Routes are served **without a global prefix** (e.g. `/properties`, not `/api/properties`). The complete, always-current reference is the Swagger UI:
@@ -750,6 +753,8 @@ Tax strategy suggestions are informational only and are not legal or tax advice.
 
 ## 📚 Key Docs
 
+- [Production deployment runbook (deploy, migrations, rollback, smoke tests)](docs/DEPLOYMENT_RUNBOOK.md)
+- [Incident response runbook (DB, Redis, blockchain, provider outages)](docs/INCIDENT_RUNBOOK.md)
 - [Health probes (Kubernetes / readiness-liveness-startup)](src/health/README.md)
 - [Auth & RBAC (roles, guards, password reset/tokens)](src/auth/README.md)
 - [Prisma query optimization (extensions)](api-extensions/docs/prisma-query-optimization.md)
