@@ -509,3 +509,41 @@ canonical route to guarantee precedence stays unchanged.
 - [ ] Transformers are registered once (`OnModuleInit`) and keep the old response shape byte-for-byte.
 - [ ] Snapshots cover request DTO mapping, response bodies and version/deprecation headers.
 - [ ] No core `src/versioning/*` file was edited from the extension.
+
+## 9. Current implementation reference (this repo)
+
+This section maps the guide above to the live PropChain backend so extension authors can verify behavior.
+
+### Source of truth
+
+- Versions/statuses: `src/versioning/api-version.constants.ts` (`v1` deprecated with sunset `2026-12-31`, `v2` active/default, `MIN_DEPRECATION_NOTICE_DAYS = 90`).
+- Resolution + response headers: `src/versioning/version-header.interceptor.ts` (global). It resolves version by URL (`/api/v{n}/...`) → `API-Version` header → `Accept: ...;version=vN` → default, then sets `API-Version` and `API-Version-Status` on every response.
+- Deprecation/sunset headers: `src/versioning/deprecation-warning.interceptor.ts` (global). For handlers marked `@Deprecated()` it emits `Deprecation`, `Sunset`, `Warning` (299), `X-Deprecation-Message`, `X-Sunset-Days-Remaining`, `Link` and `X-Migration-Guide`; sunset versions return `410 Gone`.
+- Route enforcement helpers: `src/versioning/version.middleware.ts` (not globally registered) and `src/versioning/version.guard.ts` (use with `@ApiVersion(...)`).
+- Response shaping: `src/versioning/version-routing.service.ts` (`versionedResponse`) and `src/versioning/backward-compatibility.service.ts` for v2→v1 transformers.
+
+### Concrete example (header negotiation)
+
+```bash
+# Default/explicit v2 request (header negotiation)
+curl -i -H "Authorization: Bearer <token>" \
+  -H "API-Version: v2" \
+  http://localhost:3000/api/properties
+
+# Deprecated v1 route (URL wins; expect deprecation headers)
+curl -i -H "Authorization: Bearer <token>" \
+  http://localhost:3000/api/v1/extensions/valuations/<id>
+```
+
+Expected response headers (from the global interceptors):
+
+- `API-Version: v2` (or the resolved version)
+- `API-Version-Status: active|deprecated|sunset`
+- On deprecated handlers: `Deprecation: true`, `Sunset: <http-date>`, `Warning: 299 - ...`, `X-Migration-Guide: ...`
+
+### Extension author checklist (quick)
+
+1. Mount new handlers under `/api/v2/extensions/<feature>`.
+2. Add `@ApiVersion(ApiVersionEnum.V2)` (and `@Deprecated(...)` on any v1 alias).
+3. Reuse `@GetVersion()` / `VersionGuard` instead of parsing headers manually.
+4. Keep response/DTO compatibility in a transformer service (see section 4).

@@ -516,3 +516,38 @@ describe('ApiEnvelopeInterceptor', () => {
 - `src/cache/cache.types.ts` / `src/cache/cache.service.ts` — `CacheResult`
   contract and `get`/`set` signatures used by mocks.
 - `src/notifications/notifications.service.ts` — `sendNotification` signature.
+
+## 7. How to run locally and in CI (this repo)
+
+### Local commands
+
+```bash
+# Unit tests (Jest; matches *.spec.ts)
+npm test
+
+# Watch mode during development
+npm run test:watch
+
+# Coverage report
+npm run test:cov
+
+# E2E tests (uses test/jest-e2e.json)
+npm run test:e2e
+
+# Lint (CI expects zero warnings)
+npm run lint -- --max-warnings=0
+```
+
+Use the current test layout in this checkout: unit tests under `test/unit/` and E2E tests under `test/e2e/` (the `src/test/*` paths mentioned in older notes are not the active layout).
+
+### Unit vs E2E patterns
+
+- **Unit (`*.spec.ts`, e.g. `test/unit/*.spec.ts`)**: instantiate one class or a small `TestingModule`, mock all IO (Prisma/Redis/HTTP/queues). No real DB/network. Fast and deterministic.
+- **Integration/E2E (`test/e2e/*.e2e-spec.ts`)**: boot a Nest app (`Test.createTestingModule(...).compile()` + `app.init()`), apply the same pipes/guards/interceptors as production where relevant, drive HTTP with `supertest`, and mock or isolate external services. Use env-gated setup for real DB/Redis when required.
+
+### CI expectations
+
+- Run lint and unit tests on every PR; run E2E when the change affects HTTP/DB behavior.
+- Keep tests deterministic (no real clocks/network unless explicitly controlled). Reset mocks in `beforeEach`.
+- For schema/Prisma changes, run `npm run db:generate` and migrations before tests.
+- Do not weaken assertions to "fix" flakes; fix the contract or the test setup.

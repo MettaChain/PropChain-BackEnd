@@ -451,3 +451,50 @@ With `Accept-Language: en` the same request returns `"Valuation 3f1c… was not 
 - [ ] Only extension filters are registered in extension modules; global filters are untouched.
 - [ ] Failure paths are covered with localized assertions (illustrative tests may live under
       `api-extensions/tests/`), including the catch-all 500 path.
+
+## 8. Current implementation reference (this repo)
+
+### Error envelope (live contract)
+
+`src/common/contracts/error-response.ts` defines the canonical shape via `buildErrorResponse()`. Core filters (`src/common/filters/*.ts`) emit:
+
+- `success: false`, `statusCode`, `code` (from `statusCodeToErrorCode()`), `message`, `details`, `traceId`, `timestamp`, `path`, `language`.
+- `errors` is included as a legacy alias of `details` by the built-in filters.
+- Validation failures use top-level `code: "VALIDATION_ERROR"` with per-field `details[]` entries (`field`, `message`, `code`, optional `constraints`).
+
+### Locale resolution (live behavior)
+
+`src/i18n/i18n.service.ts` resolves language as: explicit `userPreference` (if supported) → `Accept-Language` header (`q` values honored, `*`/`x-default`/`-` normalized) → `en` default. Core filters additionally honor `request.user.languagePreference` and the `x-language` header before falling back to `Accept-Language`/default.
+
+Supported languages are loaded from `src/i18n/translations/{en,es}.json` (`en`, `es`).
+
+### Concrete examples
+
+```bash
+# Spanish error (Accept-Language)
+curl -i -H "Accept-Language: es" \
+  http://localhost:3000/api/properties/not-a-uuid
+
+# Explicit language header (used by filters when present)
+curl -i -H "x-language: es" \
+  http://localhost:3000/api/properties/not-a-uuid
+```
+
+Example shape (fields):
+
+```json
+{
+  "success": false,
+  "statusCode": 400,
+  "code": "VALIDATION_ERROR",
+  "message": "...localized...",
+  "details": [{"field": "id", "message": "...", "code": "IS_UUID"}],
+  "traceId": "...",
+  "timestamp": "2026-01-01T00:00:00.000Z",
+  "path": "/api/properties/not-a-uuid",
+  "language": "es",
+  "errors": [{"field": "id", "message": "...", "code": "IS_UUID"}]
+}
+```
+
+Notes: never leak stack/SQL/PII in `details` in production; missing translation keys fall back to the key and are logged/recorded by the i18n service.
