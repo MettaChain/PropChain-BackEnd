@@ -289,24 +289,60 @@ If you use PgBouncer locally, point `DATABASE_URL` to port `6432` (see `docker-c
 A production `Dockerfile` is included and `docker-compose.yml` wires up the
 full stack (`app`, `postgres`, `pgbouncer`, `redis`).
 
+### 1) Configure environment
+
+Create a `.env` (or export vars) for compose overrides. Required/important values:
+
+- `POSTGRES_PASSWORD` (used by postgres/pgbouncer/app)
+- `JWT_SECRET` and `JWT_REFRESH_SECRET` (must each be >= 32 chars or the app refuses to boot)
+- Optional: `APP_PORT`, `POSTGRES_PORT`, `REDIS_PORT`, `REDIS_PASSWORD`
+
+### 2) Build and start
+
 ```bash
-# Build and boot the full stack
-docker compose up --build
-
-# Verify container health (GET /healthz returns 200)
-curl -fsSL http://localhost:3000/healthz
-
-# Tear down (including volumes)
-docker compose down -v
+docker compose up --build -d
 ```
 
-- The `app` container applies pending Prisma migrations (`prisma migrate deploy`)
-  via `docker-entrypoint.sh` before starting `node dist/main`.
-- Health checks: `postgres`/`pgbouncer`/`redis` use their native probes; the
-  `app` service probes `GET /healthz`.
-- Override secrets via `.env` variables: `POSTGRES_PASSWORD`, `JWT_SECRET`,
-  `JWT_REFRESH_SECRET`, `REDIS_PASSWORD`. The JWT secrets must each be at
-  least 32 characters or the app will refuse to boot.
+This starts Postgres/Redis/PgBouncer first (with healthchecks), then the `app`.
+
+### 3) Migration flow (automatic)
+
+On container startup, `docker-entrypoint.sh` runs:
+
+```bash
+npx prisma migrate deploy
+node dist/main
+```
+
+So pending Prisma migrations are applied before the API starts. To inspect migration/startup logs:
+
+```bash
+docker compose logs -f app
+```
+
+### 4) Healthcheck flow
+
+- `postgres`: `pg_isready`
+- `pgbouncer`: `pg_isready -h localhost -p 6432`
+- `redis`: `redis-cli ping`
+- `app`: HTTP probe to `GET /healthz` (compose healthcheck)
+
+Verify manually:
+
+```bash
+curl -fsSL http://localhost:3000/healthz
+curl -fsSL http://localhost:3000/readyz
+curl -fsSL http://localhost:3000/startupz
+```
+
+`/readyz` returns `200` only when critical dependencies are healthy (DB/Redis; storage when enabled). See `src/health/README.md`.
+
+### 5) Stop / reset
+
+```bash
+docker compose down        # stop containers
+docker compose down -v     # also remove pg/redis volumes (destructive)
+```
 
 ## ⚙️ Configuration
 
@@ -711,6 +747,13 @@ See the [module table](#-modules) for base routes, and [docs/Auth_and_User_APIs.
 - `PATCH /transactions/:transactionId/tax-strategies/:strategyId` - Update a tax strategy suggestion
 
 Tax strategy suggestions are informational only and are not legal or tax advice. See [docs/Tax_Strategy_Suggestions.md](docs/Tax_Strategy_Suggestions.md) for usage details.
+
+## 📚 Key Docs
+
+- [Health probes (Kubernetes / readiness-liveness-startup)](src/health/README.md)
+- [Auth & RBAC (roles, guards, password reset/tokens)](src/auth/README.md)
+- [Prisma query optimization (extensions)](api-extensions/docs/prisma-query-optimization.md)
+- [Docker/Compose workflow](#-docker-workflow-1175)
 
 ## 🤝 Contributing
 
