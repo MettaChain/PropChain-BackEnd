@@ -7,7 +7,14 @@ name: CI/CD Pipeline
 #   pull_request:
 #     branches: [ main, develop ]
 
+permissions:
+  contents: read
+
 jobs:
+  # Issue #1709 – Scoped, non-mutating code quality checks (tsconfig strictness, ESLint, Prettier).
+  # Security/operational impact:
+  # - Runs with read-only GITHUB_TOKEN permissions and never mutates workspace files (--check / no --fix).
+  # - Preserves existing `lint` job ID and local `npm run lint` / `npm run format` scripts for backward compatibility.
   lint:
     runs-on: ubuntu-latest
 
@@ -27,12 +34,36 @@ jobs:
     - name: Check TypeScript strict flags
       run: npm run check:tsconfig-strict
 
-    # Issue #924 – Fail CI on any ESLint warning or error
-    - name: Run ESLint (zero warnings allowed)
-      run: npm run lint -- --max-warnings=0
+    # Issue #924 / #1709 – Non-mutating ESLint check with zero warnings allowed
+    - name: Run ESLint check (zero warnings allowed)
+      run: npm run lint:check
 
+    # Issue #1709 – Verify Prettier formatting across src and test
+    - name: Check Prettier formatting
+      run: npm run format:check
+
+  # Issue #923 / #1711 – Migration safety check: static destructive-SQL analysis + clean empty-DB execution.
+  # Security/operational impact:
+  # - Applies all committed migrations against an isolated, ephemeral empty Postgres 15 container (`migration_safety_check`),
+  #   catching broken SQL, missing prerequisites, or out-of-order migrations before deployment without touching shared DBs.
+  # - Retains `validate-migrations` job ID so downstream `build.needs` and branch-protection rules remain backward compatible.
   validate-migrations:
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: migration_safety_check
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
     - uses: actions/checkout@v3
@@ -49,6 +80,34 @@ jobs:
     # Issue #923 – Detect destructive migration changes before they reach production
     - name: Validate migrations for destructive changes
       run: npx ts-node scripts/validate-migrations.ts
+
+    - name: Validate Prisma schema
+      run: npx prisma validate
+      env:
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/migration_safety_check
+
+    - name: Wait for empty Postgres database to be ready
+      run: |
+        for i in {1..30}; do
+          if pg_isready -h localhost -p 5432 -U postgres; then
+            exit 0
+          fi
+          echo "Waiting for Postgres... ($i)"
+          sleep 2
+        done
+        echo "Postgres failed to become ready in time" >&2
+        exit 1
+
+    # Issue #1711 – Verify all Prisma migrations apply cleanly on a brand-new empty database
+    - name: Apply Prisma migrations on empty database
+      run: npx prisma migrate deploy
+      env:
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/migration_safety_check
+
+    - name: Verify Prisma migration status is clean
+      run: npx prisma migrate status
+      env:
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/migration_safety_check
 
   test:
     runs-on: ubuntu-latest

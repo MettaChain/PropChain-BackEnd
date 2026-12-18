@@ -1,0 +1,99 @@
+name: Dependency Vulnerability Audit
+
+# Issue #1712 – Scheduled & manifest-triggered dependency vulnerability scanning.
+#
+# Security & operational impact:
+# - Uses least-privilege `contents: read` permissions and does not execute lifecycle/install
+#   scripts (`npm audit` queries advisory metadata directly against package-lock.json).
+# - Backward compatibility: blocks CI on `high`/`critical` vulnerabilities in production
+#   dependencies (`--omit=dev`) so exploitable runtime risks are caught immediately without
+#   breaking existing workflows on transitive dev-only advisories.
+# - Full dependency tree advisories (including devDependencies) are recorded in the job
+#   summary and uploaded as a JSON artifact (`npm-audit-report.json`, 30-day retention).
+
+on:
+  schedule:
+    - cron: '0 4 * * 1' # Weekly on Monday at 04:00 UTC
+  push:
+    branches: [main, develop]
+    paths:
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/dependency-audit.yml'
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/dependency-audit.yml'
+  workflow_dispatch:
+    inputs:
+      audit_level:
+        description: 'Minimum severity threshold to fail production dependency audit'
+        required: false
+        default: 'high'
+        type: choice
+        options:
+          - low
+          - moderate
+          - high
+          - critical
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-audit-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Generate full dependency audit report (JSON)
+        run: |
+          npm audit --json > npm-audit-report.json || true
+          node -e '
+            const fs = require("fs");
+            const report = JSON.parse(fs.readFileSync("npm-audit-report.json", "utf8"));
+            const v = report.metadata?.vulnerabilities || {};
+            const lines = [
+              "## Dependency Vulnerability Summary",
+              "",
+              "| Severity | Count |",
+              "| :--- | ---: |",
+              `| Critical | ${v.critical ?? 0} |`,
+              `| High | ${v.high ?? 0} |`,
+              `| Moderate | ${v.moderate ?? 0} |`,
+              `| Low | ${v.low ?? 0} |`,
+              `| Info | ${v.info ?? 0} |`,
+              `| **Total** | **${v.total ?? 0}** |`,
+            ];
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            }
+            console.log(lines.join("\n"));
+          '
+
+      - name: Upload audit report artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: npm-audit-report
+          path: npm-audit-report.json
+          retention-days: 30
+
+      - name: Enforce production dependency vulnerability threshold
+        env:
+          AUDIT_LEVEL: ${{ inputs.audit_level || 'high' }}
+        run: npm audit --omit=dev --audit-level="$AUDIT_LEVEL"
