@@ -18,7 +18,14 @@ The main codebase (`src/`, `prisma/`, `test/`, etc.) is undergoing active cleanu
 | `tests/` | Unit tests, integration tests, e2e tests |
 | `docs/` | API docs, architecture notes, integration guides |
 | `scripts/` | Migration scripts, data scripts, automation |
-| `examples/` | API usage examples, integration demos |
+| `examples/` | [API usage examples](examples/), integration demos |
+
+## Examples
+
+Runnable, tested examples live under `examples/`:
+
+- [`examples/guard/`](examples/guard/README.md) — `PermissionGuard` + `@RequirePermission` decorator (`CanActivate`, `Reflector` metadata)
+- [`examples/interceptor/`](examples/interceptor/README.md) — `ResponseEnvelopeInterceptor` wrapping responses in `{ success, data, meta }` with RxJS `map`/`tap`/`timeout`/`catchError`
 
 ## Rules
 
