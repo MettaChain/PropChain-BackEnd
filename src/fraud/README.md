@@ -87,3 +87,53 @@ Notification failures are logged and swallowed, so they never fail the originati
 ## Tests
 
 `fraud.service.spec.ts`, `geo-location.service.spec.ts`, `device-fingerprint.service.spec.ts`. Run with `npx jest src/fraud`.
+
+## Operator response flow
+
+Fraud alerts are reviewed via admin endpoints (`/api/admin/fraud/*`, ADMIN role + audited).
+
+### 1) Triage
+- List alerts: `GET /api/admin/fraud/alerts` (filter by status/pattern/severity as supported by DTO).
+- View summary: `GET /api/admin/fraud/alerts/summary`.
+- Inspect one alert + context: `GET /api/admin/fraud/alerts/:id`.
+
+### 2) Investigate
+- Add an investigation note: `POST /api/admin/fraud/alerts/:id/notes`.
+- Trigger manual scans when needed:
+  - `POST /api/admin/fraud/users/:id/scan`
+  - `POST /api/admin/fraud/properties/:id/scan`
+
+### 3) Decide and act
+- Review/update alert status: `PATCH /api/admin/fraud/alerts/:id` (review decision / status / notes per DTO).
+- Block user from alert (when warranted): `POST /api/admin/fraud/alerts/:id/block-user`.
+- Unblock a user (manual): `POST /api/admin/users/:id/unblock`.
+
+### 4) Close the loop
+- Record rationale in notes/review status.
+- Monitor for repeated/escalated alerts (dedupe escalates severity but does not downgrade).
+
+### Concrete examples
+
+```bash
+# List fraud alerts (admin)
+curl -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  "http://localhost:3000/api/admin/fraud/alerts"
+
+# Review an alert
+curl -X PATCH "http://localhost:3000/api/admin/fraud/alerts/<ALERT_ID>" \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"REVIEWED","reviewNote":"Validated suspicious login pattern"}'
+
+# Block user from an alert
+curl -X POST "http://localhost:3000/api/admin/fraud/alerts/<ALERT_ID>/block-user" \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"reason":"Confirmed account abuse"}'
+```
+
+### Response playbook (quick)
+
+- **CRITICAL / token reuse / confirmed compromise:** block user, revoke sessions/tokens, require password reset + 2FA re-enrollment.
+- **HIGH:** review evidence, contact user if appropriate, block or restrict based on confirmation.
+- **MEDIUM/LOW:** monitor, add note, look for correlated alerts (shared IP, multi-IP, velocity).

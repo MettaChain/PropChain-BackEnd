@@ -523,6 +523,13 @@ Snapshots are cached for a few seconds and pushed every 5 s (with a 10 s
 heartbeat), so additional subscribers do not increase database load. The
 Socket.IO Redis adapter fans each emission out across replicas.
 
+## 📚 Module Docs
+
+- [Fraud rules & operator response](src/fraud/README.md)
+- [Search API (filters/facets/privacy)](src/search/README.md)
+- [Blockchain recording (config/lifecycle/reconciliation)](src/blockchain/README.md)
+- [Notifications (channels/templates/failures)](src/notifications/README.md)
+
 ## 🔧 Available Scripts
 
 | Command                                      | Description                                          |
