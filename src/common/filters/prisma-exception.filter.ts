@@ -3,6 +3,7 @@ import { Response } from 'express';
 import { Prisma } from '@prisma/client';
 import { I18nService, SupportedLanguage } from '../../i18n/i18n.service';
 import { buildErrorResponse, extractTraceId } from '../contracts/error-response';
+import { getCurrentRequestId } from '../request-id.middleware';
 import {
   devOnlyStack,
   FilterRequest,
@@ -27,14 +28,24 @@ export class PrismaExceptionFilter implements ExceptionFilter {
     const local = this.localise(exception, language);
     const status = local?.status ?? HttpStatus.INTERNAL_SERVER_ERROR;
     const path = resolveRequestPath(request);
+    const requestId = extractTraceId(request) ?? getCurrentRequestId() ?? 'unknown';
+
+    // Log only safe metadata. The raw exception message, meta payload and stack
+    // can contain query values or user data, so they are never logged here.
+    const metadata = {
+      requestId,
+      prismaCode: exception.code,
+      status,
+      path,
+      ...(this.safeTarget(exception) ? { target: this.safeTarget(exception) } : {}),
+      ...(this.safeModel(exception) ? { model: this.safeModel(exception) } : {}),
+    };
 
     if (!local) {
-      this.logger.error(`Unhandled Prisma error: ${exception.code}`, exception.stack);
+      this.logger.error(`Unhandled Prisma error: ${JSON.stringify(metadata)}`);
+    } else {
+      this.logger.error(`Prisma Exception: ${JSON.stringify(metadata)}`);
     }
-
-    this.logger.error(
-      `Prisma Exception: ${exception.code} - ${local?.message ?? ''} - ${path} - Stack: ${exception.stack}`,
-    );
 
     response.status(status).json(
       buildErrorResponse({
@@ -52,6 +63,25 @@ export class PrismaExceptionFilter implements ExceptionFilter {
         },
       }),
     );
+  }
+
+  /** Returns a sanitized representation of the Prisma error target, if any. */
+  private safeTarget(exception: Prisma.PrismaClientKnownRequestError): string | undefined {
+    const meta = exception.meta as Record<string, unknown> | undefined;
+    const raw = meta?.target;
+    const value = Array.isArray(raw) ? raw.join(',') : typeof raw === 'string' ? raw : '';
+    const cleaned = String(value)
+      .replace(/[^A-Za-z0-9_.,]/g, '')
+      .slice(0, 200);
+    return cleaned || undefined;
+  }
+
+  /** Returns the Prisma model name when it is a plain identifier. */
+  private safeModel(exception: Prisma.PrismaClientKnownRequestError): string | undefined {
+    const meta = exception.meta as Record<string, unknown> | undefined;
+    const raw = meta?.modelName;
+    if (typeof raw !== 'string') return undefined;
+    return /^[A-Za-z0-9_]{1,100}$/.test(raw) ? raw : undefined;
   }
 
   private localise(
