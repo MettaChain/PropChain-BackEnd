@@ -32,13 +32,21 @@ interface CleanupResult {
   entity: string;
   deleted: number;
   durationMs: number;
+  dryRun: boolean;
+  wouldDelete?: number;
 }
 
 interface CleanupSummary {
   ranAt: string;
+  dryRun: boolean;
   results: CleanupResult[];
   totalDeleted: number;
   totalDurationMs: number;
+}
+
+export interface CleanupOptions {
+  /** Report how many records would be deleted without deleting anything. */
+  dryRun?: boolean;
 }
 
 /** Singleton store for the last cleanup summary (surfaced by AdminController). */
@@ -78,33 +86,40 @@ export class CleanupService {
    * Executes the full cleanup cycle and returns a summary.
    * Can also be called manually (e.g., from an admin endpoint).
    */
-  async performCleanup(): Promise<CleanupSummary> {
+  async performCleanup(options: CleanupOptions = {}): Promise<CleanupSummary> {
+    const dryRun = options.dryRun === true;
     const now = new Date();
     const results: CleanupResult[] = [];
 
-    results.push(await this.cleanBlacklistedTokens(now));
-    results.push(await this.cleanPasswordResetTokens(now));
-    results.push(await this.cleanExpiredSessions(now));
-    results.push(await this.cleanOldLoginHistory(now));
-    results.push(await this.cleanOldSearchAnalytics(now));
-    results.push(await this.cleanOldSearchHistory(now));
-    results.push(await this.cleanWebhookDeliveryLogs(now));
-    results.push(await this.cleanRequestLogs(now));
-    results.push(await this.cleanExportJobs(now));
+    this.logger.log(`Starting cleanup cycle (dryRun=${dryRun})`);
+
+    results.push(await this.cleanBlacklistedTokens(now, dryRun));
+    results.push(await this.cleanPasswordResetTokens(now, dryRun));
+    results.push(await this.cleanExpiredSessions(now, dryRun));
+    results.push(await this.cleanOldLoginHistory(now, dryRun));
+    results.push(await this.cleanOldSearchAnalytics(now, dryRun));
+    results.push(await this.cleanOldSearchHistory(now, dryRun));
+    results.push(await this.cleanWebhookDeliveryLogs(now, dryRun));
+    results.push(await this.cleanRequestLogs(now, dryRun));
+    results.push(await this.cleanExportJobs(now, dryRun));
 
     const summary: CleanupSummary = {
       ranAt: now.toISOString(),
+      dryRun,
       results,
       totalDeleted: results.reduce((sum, r) => sum + r.deleted, 0),
       totalDurationMs: results.reduce((sum, r) => sum + r.durationMs, 0),
     };
 
+    this.logger.log(
+      `Cleanup cycle complete (dryRun=${dryRun}): ${summary.totalDeleted} record(s) deleted in ${summary.totalDurationMs}ms`,
+    );
     return summary;
   }
 
   // ── Individual cleanup tasks ───────────────────────────────────────────────
 
-  private async cleanBlacklistedTokens(now: Date): Promise<CleanupResult> {
+  private async cleanBlacklistedTokens(now: Date, dryRun = false): Promise<CleanupResult> {
     const start = Date.now();
     const retentionDays = parseInt(
       process.env.CLEANUP_BLACKLISTED_TOKEN_RETENTION_DAYS ??
@@ -113,6 +128,15 @@ export class CleanupService {
     );
 
     const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000);
+    if (dryRun) {
+      const wouldDelete = await this.prisma.blacklistedToken.count({
+        where: { expiresAt: { lt: cutoff } },
+      });
+      this.logger.log(
+        `cleanBlacklistedTokens: [dry-run] would remove ${wouldDelete} record(s) (retention: ${retentionDays}d)`,
+      );
+      return { entity: 'BlacklistedToken', deleted: 0, wouldDelete, durationMs: Date.now() - start, dryRun: true };
+    }
     let deleted = 0;
 
     // Batch delete to avoid long-running transactions
@@ -137,10 +161,10 @@ export class CleanupService {
     this.logger.log(
       `cleanBlacklistedTokens: removed ${deleted} record(s) (retention: ${retentionDays}d)`,
     );
-    return { entity: 'BlacklistedToken', deleted, durationMs: Date.now() - start };
+    return { entity: 'BlacklistedToken', deleted, durationMs: Date.now() - start, dryRun: false };
   }
 
-  private async cleanPasswordResetTokens(now: Date): Promise<CleanupResult> {
+  private async cleanPasswordResetTokens(now: Date, dryRun = false): Promise<CleanupResult> {
     const start = Date.now();
     const retentionDays = parseInt(
       process.env.CLEANUP_PASSWORD_RESET_TOKEN_RETENTION_DAYS ??
@@ -149,6 +173,15 @@ export class CleanupService {
     );
 
     const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000);
+    if (dryRun) {
+      const wouldDelete = await this.prisma.passwordResetToken.count({
+        where: { expiresAt: { lt: cutoff } },
+      });
+      this.logger.log(
+        `cleanPasswordResetTokens: [dry-run] would remove ${wouldDelete} record(s) (retention: ${retentionDays}d)`,
+      );
+      return { entity: 'PasswordResetToken', deleted: 0, wouldDelete, durationMs: Date.now() - start, dryRun: true };
+    }
     let deleted = 0;
 
     let batch: number;
@@ -172,10 +205,10 @@ export class CleanupService {
     this.logger.log(
       `cleanPasswordResetTokens: removed ${deleted} record(s) (retention: ${retentionDays}d)`,
     );
-    return { entity: 'PasswordResetToken', deleted, durationMs: Date.now() - start };
+    return { entity: 'PasswordResetToken', deleted, durationMs: Date.now() - start, dryRun: false };
   }
 
-  private async cleanExpiredSessions(now: Date): Promise<CleanupResult> {
+  private async cleanExpiredSessions(now: Date, dryRun = false): Promise<CleanupResult> {
     const start = Date.now();
     const retentionDays = parseInt(
       process.env.CLEANUP_SESSION_RETENTION_DAYS ?? String(DEFAULT_RETENTION.sessions),
@@ -183,6 +216,15 @@ export class CleanupService {
     );
 
     const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000);
+    if (dryRun) {
+      const wouldDelete = await this.prisma.session.count({
+        where: { AND: [{ expiresAt: { lt: cutoff } }, { isRevoked: true }] },
+      });
+      this.logger.log(
+        `cleanExpiredSessions: [dry-run] would remove ${wouldDelete} record(s) (retention: ${retentionDays}d)`,
+      );
+      return { entity: 'Session', deleted: 0, wouldDelete, durationMs: Date.now() - start, dryRun: true };
+    }
     let deleted = 0;
 
     let batch: number;
@@ -208,10 +250,10 @@ export class CleanupService {
     this.logger.log(
       `cleanExpiredSessions: removed ${deleted} record(s) (retention: ${retentionDays}d)`,
     );
-    return { entity: 'Session', deleted, durationMs: Date.now() - start };
+    return { entity: 'Session', deleted, durationMs: Date.now() - start, dryRun: false };
   }
 
-  private async cleanOldLoginHistory(now: Date): Promise<CleanupResult> {
+  private async cleanOldLoginHistory(now: Date, dryRun = false): Promise<CleanupResult> {
     const start = Date.now();
     const retentionDays = parseInt(
       process.env.CLEANUP_LOGIN_HISTORY_RETENTION_DAYS ?? String(DEFAULT_RETENTION.loginHistory),
@@ -219,6 +261,15 @@ export class CleanupService {
     );
 
     const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000);
+    if (dryRun) {
+      const wouldDelete = await this.prisma.loginHistory.count({
+        where: { timestamp: { lt: cutoff } },
+      });
+      this.logger.log(
+        `cleanOldLoginHistory: [dry-run] would remove ${wouldDelete} record(s) (retention: ${retentionDays}d)`,
+      );
+      return { entity: 'LoginHistory', deleted: 0, wouldDelete, durationMs: Date.now() - start, dryRun: true };
+    }
     let deleted = 0;
 
     let batch: number;
@@ -242,14 +293,14 @@ export class CleanupService {
     this.logger.log(
       `cleanOldLoginHistory: removed ${deleted} record(s) (retention: ${retentionDays}d)`,
     );
-    return { entity: 'LoginHistory', deleted, durationMs: Date.now() - start };
+    return { entity: 'LoginHistory', deleted, durationMs: Date.now() - start, dryRun: false };
   }
 
   /**
    * Prune old SearchAnalytics rows (PII: userId, query, filters, IP) on a
    * shared search retention window (#1182). PopularSearch aggregates are kept.
    */
-  private async cleanOldSearchAnalytics(now: Date): Promise<CleanupResult> {
+  private async cleanOldSearchAnalytics(now: Date, dryRun = false): Promise<CleanupResult> {
     const start = Date.now();
     const retentionDays = parseInt(
       process.env.CLEANUP_SEARCH_RETENTION_DAYS ?? String(DEFAULT_RETENTION.searchAnalytics),
@@ -257,6 +308,15 @@ export class CleanupService {
     );
 
     const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000);
+    if (dryRun) {
+      const wouldDelete = await this.prisma.searchAnalytics.count({
+        where: { createdAt: { lt: cutoff } },
+      });
+      this.logger.log(
+        `cleanOldSearchAnalytics: [dry-run] would remove ${wouldDelete} record(s) (retention: ${retentionDays}d)`,
+      );
+      return { entity: 'SearchAnalytics', deleted: 0, wouldDelete, durationMs: Date.now() - start, dryRun: true };
+    }
     let deleted = 0;
 
     let batch: number;
@@ -280,14 +340,14 @@ export class CleanupService {
     this.logger.log(
       `cleanOldSearchAnalytics: removed ${deleted} record(s) (retention: ${retentionDays}d)`,
     );
-    return { entity: 'SearchAnalytics', deleted, durationMs: Date.now() - start };
+    return { entity: 'SearchAnalytics', deleted, durationMs: Date.now() - start, dryRun: false };
   }
 
   /**
    * Prune old SearchHistory rows (PII: userId + query) on the same retention
    * window (#1182).
    */
-  private async cleanOldSearchHistory(now: Date): Promise<CleanupResult> {
+  private async cleanOldSearchHistory(now: Date, dryRun = false): Promise<CleanupResult> {
     const start = Date.now();
     const retentionDays = parseInt(
       process.env.CLEANUP_SEARCH_RETENTION_DAYS ?? String(DEFAULT_RETENTION.searchHistory),
@@ -295,6 +355,15 @@ export class CleanupService {
     );
 
     const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000);
+    if (dryRun) {
+      const wouldDelete = await this.prisma.searchHistory.count({
+        where: { lastSearched: { lt: cutoff } },
+      });
+      this.logger.log(
+        `cleanOldSearchHistory: [dry-run] would remove ${wouldDelete} record(s) (retention: ${retentionDays}d)`,
+      );
+      return { entity: 'SearchHistory', deleted: 0, wouldDelete, durationMs: Date.now() - start, dryRun: true };
+    }
     let deleted = 0;
 
     let batch: number;
@@ -318,14 +387,14 @@ export class CleanupService {
     this.logger.log(
       `cleanOldSearchHistory: removed ${deleted} record(s) (retention: ${retentionDays}d)`,
     );
-    return { entity: 'SearchHistory', deleted, durationMs: Date.now() - start };
+    return { entity: 'SearchHistory', deleted, durationMs: Date.now() - start, dryRun: false };
   }
 
   /**
    * Prune old WebhookDeliveryLog rows (#1295) so delivery history stays
    * bounded. Shares `CLEANUP_WEBHOOK_LOG_DAYS` with the WebhooksService cron.
    */
-  private async cleanWebhookDeliveryLogs(now: Date): Promise<CleanupResult> {
+  private async cleanWebhookDeliveryLogs(now: Date, dryRun = false): Promise<CleanupResult> {
     const start = Date.now();
     const retentionDays = parseInt(
       process.env.CLEANUP_WEBHOOK_LOG_DAYS ?? String(DEFAULT_RETENTION.webhookDeliveryLogs),
@@ -333,6 +402,15 @@ export class CleanupService {
     );
 
     const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000);
+    if (dryRun) {
+      const wouldDelete = await this.prisma.webhookDeliveryLog.count({
+        where: { createdAt: { lt: cutoff } },
+      });
+      this.logger.log(
+        `cleanWebhookDeliveryLogs: [dry-run] would remove ${wouldDelete} record(s) (retention: ${retentionDays}d)`,
+      );
+      return { entity: 'WebhookDeliveryLog', deleted: 0, wouldDelete, durationMs: Date.now() - start, dryRun: true };
+    }
     let deleted = 0;
 
     let batch: number;
@@ -356,14 +434,14 @@ export class CleanupService {
     this.logger.log(
       `cleanWebhookDeliveryLogs: removed ${deleted} record(s) (retention: ${retentionDays}d)`,
     );
-    return { entity: 'WebhookDeliveryLog', deleted, durationMs: Date.now() - start };
+    return { entity: 'WebhookDeliveryLog', deleted, durationMs: Date.now() - start, dryRun: false };
   }
 
   /**
    * Prune old RequestLog rows (#1296) so per-request analytics stay bounded.
    * Retention is configurable via `CLEANUP_REQUESTLOG_DAYS`.
    */
-  private async cleanRequestLogs(now: Date): Promise<CleanupResult> {
+  private async cleanRequestLogs(now: Date, dryRun = false): Promise<CleanupResult> {
     const start = Date.now();
     const retentionDays = parseInt(
       process.env.CLEANUP_REQUESTLOG_DAYS ?? String(DEFAULT_RETENTION.requestLogs),
@@ -371,6 +449,15 @@ export class CleanupService {
     );
 
     const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000);
+    if (dryRun) {
+      const wouldDelete = await this.prisma.requestLog.count({
+        where: { timestamp: { lt: cutoff } },
+      });
+      this.logger.log(
+        `cleanRequestLogs: [dry-run] would remove ${wouldDelete} record(s) (retention: ${retentionDays}d)`,
+      );
+      return { entity: 'RequestLog', deleted: 0, wouldDelete, durationMs: Date.now() - start, dryRun: true };
+    }
     let deleted = 0;
 
     let batch: number;
@@ -394,13 +481,22 @@ export class CleanupService {
     this.logger.log(
       `cleanRequestLogs: removed ${deleted} record(s) (retention: ${retentionDays}d)`,
     );
-    return { entity: 'RequestLog', deleted, durationMs: Date.now() - start };
+    return { entity: 'RequestLog', deleted, durationMs: Date.now() - start, dryRun: false };
   }
 
-  private async cleanExportJobs(now: Date): Promise<CleanupResult> {
+  private async cleanExportJobs(now: Date, dryRun = false): Promise<CleanupResult> {
     const start = Date.now();
     const retentionHours = parseInt(process.env.CLEANUP_EXPORT_JOB_RETENTION_HOURS ?? '24', 10);
     const cutoff = new Date(now.getTime() - retentionHours * 60 * 60 * 1000);
+    if (dryRun) {
+      const wouldDelete = await this.prisma.exportJob.count({
+        where: { createdAt: { lt: cutoff } },
+      });
+      this.logger.log(
+        `cleanExportJobs: [dry-run] would remove ${wouldDelete} record(s) (retention: ${retentionHours}h)`,
+      );
+      return { entity: 'ExportJob', deleted: 0, wouldDelete, durationMs: Date.now() - start, dryRun: true };
+    }
     let deleted = 0;
 
     const oldJobs = await this.prisma.exportJob.findMany({
@@ -427,6 +523,6 @@ export class CleanupService {
     this.logger.log(
       `cleanExportJobs: removed ${deleted} record(s) (retention: ${retentionHours}h)`,
     );
-    return { entity: 'ExportJob', deleted, durationMs: Date.now() - start };
+    return { entity: 'ExportJob', deleted, durationMs: Date.now() - start, dryRun: false };
   }
 }

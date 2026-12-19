@@ -368,10 +368,17 @@ export class AdminController {
     return this.cleanupService.getLastSummary();
   }
 
-  @ApiOperation({ summary: 'Trigger a manual cleanup of expired records' })
+  @ApiOperation({
+    summary: 'Trigger a manual cleanup of expired records',
+    description: 'Pass ?dryRun=true to report what would be deleted without deleting anything.',
+  })
   @Post('cleanup/run')
-  async runCleanup(): Promise<ReturnType<CleanupService['performCleanup']>> {
-    return this.cleanupService.performCleanup();
+  async runCleanup(
+    @Query('dryRun') dryRun?: string,
+  ): Promise<ReturnType<CleanupService['performCleanup']>> {
+    return this.cleanupService.performCleanup({
+      dryRun: dryRun === 'true' || dryRun === '1',
+    });
   }
 
   // ── API Key Management Endpoints (Issue #1224) ─────────────────────────────
