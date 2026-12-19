@@ -243,3 +243,78 @@ All sensitive operations are logged:
 - Admin actions
 
 Logs include: userId, action, IP, user agent, timestamp, entity details.
+
+## Threat Model: Auth, Payments, and Blockchain Flows
+
+This section records the trust boundaries and the main abuse cases for the
+authentication, payment, and blockchain recording flows. Use it when reviewing
+changes to those areas.
+
+### Trust Boundaries
+
+| Boundary | Untrusted side | Trusted side | Controls |
+| -------- | -------------- | ------------ | -------- |
+| Public client to API | Browsers, mobile apps, API keys | NestJS controllers and guards | HTTPS, JWT/API-key validation, RBAC and permission guards, rate limiting, DTO validation |
+| API to PostgreSQL | Request payloads and query input | Prisma data access layer | Parameterised Prisma queries, input sanitisation, least-privilege database user |
+| API to Redis | Rate-limit and cache keys | Redis store | Hashed client identifiers, namespaced keys, connection timeouts and fallback behaviour |
+| API to email provider | Reset and verification links | Email provider | Single-use hashed tokens, short expiry, retry with backoff |
+| API to blockchain RPC | Signed transaction requests and RPC responses | Chain provider | Server-side keys, bounded retries, response validation, immutable audit records |
+| API to webhooks and integrations | User-supplied callback URLs | Outbound HTTP client | URL allow/deny checks, private and metadata IP blocking, DNS re-resolution before connect |
+| Admin to admin API | Admin sessions | Admin endpoints | JWT + role guard, fresh 2FA for sensitive actions, audit interceptor |
+| Storage to users | Uploaded documents and images | Document download service | Magic-byte checks, size and MIME limits, filename sanitisation, signed URLs |
+
+### Auth Abuse Cases
+
+- **Credential stuffing and brute force**: mitigated by per-account lockout
+  after failed attempts, per-IP rate limits on sensitive auth routes such as
+  registration and password reset, and captcha support. Residual risk:
+  distributed botnets with many IPs.
+- **Token theft and replay**: short-lived access tokens, refresh-token rotation,
+  blacklisting of revoked tokens, and token-family reuse detection. Access
+  tokens must never be logged.
+- **Password reset abuse**: reset tokens are random, stored only as SHA-256
+  hashes, single-use, and expire. Requesting a new token invalidates older
+  ones. Residual risk: email account compromise.
+- **Privilege escalation**: every role change and admin action must pass the
+  RBAC and permission guards and is recorded in the audit log. Admin routes
+  require an admin role and fresh two-factor verification where configured.
+- **Account enumeration**: login and reset responses should not reveal whether
+  an email exists.
+
+### Payment Abuse Cases
+
+- **Duplicate charges and replay**: requests should carry an idempotency key so
+  retried webhooks or callbacks return the original payment rather than
+  creating a new one. Reusing a key with different payment details is rejected.
+- **Amount and currency tampering**: amounts must be positive and currencies
+  restricted to the supported allow-list; values are sanitised before storage.
+- **Forged or replayed provider callbacks**: callbacks must be verified and
+  idempotent before payment state changes. Suspicious patterns raise fraud
+  alerts and may auto-block the account.
+- **Refund abuse**: refund operations are idempotent per transaction and
+  limited to authorised roles.
+
+### Blockchain Abuse Cases
+
+- **Unauthorised recording**: only server-side signers hold keys. Client input
+  never controls the signing key or destination contract.
+- **Tampered payloads**: transaction data is hashed deterministically from
+  validated property and transaction records. Hashes and on-chain references
+  are stored for later verification.
+- **Failed or dropped recordings**: recording is retried with bounded backoff;
+  persistent failures remain in a failed state for reconciliation and are
+  visible through audit records and health checks.
+- **RPC compromise or outage**: RPC responses are treated as untrusted input.
+  Timeouts and retry caps limit the impact of a slow or malicious provider.
+- **Replay of recorded transactions**: recording checks existing blockchain
+  references before submitting a new transaction.
+
+### Review Checklist
+
+- Does the change cross a trust boundary listed above?
+- Are new inputs validated and sanitised at the boundary?
+- Are secrets, tokens and personal data excluded from logs and responses?
+- Are new endpoints covered by authentication, authorisation and rate limits?
+- Are state-changing operations idempotent and audit logged?
+- Are failure paths safe (fail closed for auth and payments, bounded retries
+  for external providers)?
