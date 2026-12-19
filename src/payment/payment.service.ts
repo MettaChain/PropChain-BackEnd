@@ -18,10 +18,16 @@ export interface Payment {
  * rather than an opaque 500.
  */
 @Injectable()
+interface IdempotencyRecord {
+  fingerprint: string;
+  paymentId: string;
+}
+
 export class PaymentService {
   private readonly payments = new Map<string, Payment>();
+  private readonly idempotencyKeys = new Map<string, IdempotencyRecord>();
 
-  create(dto: CreatePaymentDto): Payment {
+  create(dto: CreatePaymentDto, idempotencyKey?: string): Payment {
     // Defensive guards so the service is safe to call directly (e.g. from
     // another module or a unit test) and not only behind the ValidationPipe.
     if (!dto || dto.amount === undefined || dto.amount === null) {
@@ -40,6 +46,24 @@ export class PaymentService {
       throw new BadRequestException('reference is required');
     }
 
+    // Retries from payment webhooks/callbacks may resend the same request.
+    // A repeated Idempotency-Key returns the original payment instead of
+    // creating a second one, while a different payload with the same key is
+    // rejected so a key cannot be silently reused for another charge.
+    const key = idempotencyKey?.trim();
+    const fingerprint = `${dto.amount}|${currency}|${reference}`;
+    if (key) {
+      const existing = this.idempotencyKeys.get(key);
+      if (existing) {
+        if (existing.fingerprint !== fingerprint) {
+          throw new BadRequestException(
+            `Idempotency key "${key}" was already used with different payment details`,
+          );
+        }
+        return this.findOne(existing.paymentId);
+      }
+    }
+
     const duplicate = [...this.payments.values()].find(
       (payment) => payment.reference === reference,
     );
@@ -56,6 +80,9 @@ export class PaymentService {
       createdAt: new Date().toISOString(),
     };
     this.payments.set(payment.id, payment);
+    if (key) {
+      this.idempotencyKeys.set(key, { fingerprint, paymentId: payment.id });
+    }
     return payment;
   }
 

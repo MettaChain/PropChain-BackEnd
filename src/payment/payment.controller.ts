@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, Post } from '@nestjs/common';
 import { CreatePaymentDto } from './dto/payment.dto';
 import { PaymentService } from './payment.service';
 import { sanitizeIdentifier } from './sanitize.util';
@@ -8,8 +8,8 @@ export class PaymentController {
   constructor(private readonly paymentService: PaymentService) {}
 
   @Post()
-  create(@Body() dto: CreatePaymentDto) {
-    return this.paymentService.create(dto);
+  create(@Body() dto: CreatePaymentDto, @Headers('idempotency-key') idempotencyKey?: string) {
+    return this.paymentService.create(dto, idempotencyKey);
   }
 
   @Get()
