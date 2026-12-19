@@ -269,7 +269,9 @@ describe('PrismaExceptionFilter', () => {
     expect(body.message).toBe('Internal server error');
     expect(body).not.toHaveProperty('details');
     expect(i18n.tFor).toHaveBeenCalledWith('common.internal_server_error', 'en');
-    expect(loggerSpy).toHaveBeenCalledWith('Unhandled Prisma error: P9999', expect.any(String));
+    expect(loggerSpy).toHaveBeenCalledWith(
+      expect.stringContaining('"prismaCode":"P9999"'),
+    );
   });
 
   it('localises mapped messages using the authenticated user preference', () => {
@@ -382,8 +384,12 @@ describe('PrismaExceptionFilter', () => {
 
     filter.catch(exception, host);
 
-    expect(loggerSpy).toHaveBeenCalledWith(
-      'Prisma Exception: P2002 - A record with that value already exists. - /api/users - Stack: STACK-TRACE',
-    );
+    const logged = loggerSpy.mock.calls[0]?.[0] as string;
+    expect(logged).toContain('Prisma Exception:');
+    expect(logged).toContain('"prismaCode":"P2002"');
+    expect(logged).toContain('"target":"email"');
+    expect(logged).toContain('"requestId":"unknown"');
+    expect(logged).not.toContain('STACK-TRACE');
+    expect(logged).not.toContain('A record with that value already exists.');
   });
 });
