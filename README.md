@@ -833,4 +833,4 @@ npm run check:tsconfig-strict
 npm run build
 ```
 
-CI: `.github/workflows/ci.yml` defines lint (zero warnings), migration validation, tests and build jobs, but its triggers are **currently commented out**. See [Deployment & CI](#-deployment--ci).
+CI: `.github/workflows/ci.yml` defines lint (zero warnings), migration validation, tests and build jobs, but its triggers are **curren
