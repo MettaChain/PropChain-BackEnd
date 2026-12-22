@@ -252,24 +252,37 @@ npm install
 
 ### 2) Configure environment
 
+Copy the documented template in [`.env.example`](.env.example) (all variables are grouped there with `[REQUIRED]`, `[CONDITIONAL]`, and `[OPTIONAL]` notes and defaults):
+
 ```bash
 cp .env.example .env
 ```
 
-Set at least these required values in `.env`:
+Generate strong 256-bit JWT secrets (`>= 32` characters, enforced at boot):
+
+```bash
+openssl rand -hex 32   # run twice for JWT_SECRET and JWT_REFRESH_SECRET
+```
+
+Set at least these required/local-dev values in `.env`:
 
 - `DATABASE_URL` (PostgreSQL connection string)
-- `JWT_SECRET` (>= 32 chars)
-- `JWT_REFRESH_SECRET` (>= 32 chars)
+- `JWT_SECRET` and `JWT_REFRESH_SECRET` (`>= 32` chars each)
 - `REDIS_HOST` / `REDIS_PORT` (and `REDIS_PASSWORD` if your Redis requires auth)
+- `CAPTCHA_BYPASS=true` (or provide a valid `RECAPTCHA_SECRET`)
+- `BLOCKCHAIN_ENABLED=false` (or configure `BLOCKCHAIN_RPC_URL`, `BLOCKCHAIN_CONTRACT_ADDRESS`, and `BLOCKCHAIN_PRIVATE_KEY`)
 
-Common local defaults (match `.env.example` / docker-compose):
+Common local defaults (match [`.env.example`](.env.example) / `docker-compose.yml`):
 
 ```env
 DATABASE_URL=postgresql://propchain:propchain@localhost:5432/propchain
+JWT_SECRET=<generated-hex-32>
+JWT_REFRESH_SECRET=<generated-hex-32>
 REDIS_HOST=localhost
 REDIS_PORT=6379
 PORT=3000
+CAPTCHA_BYPASS=true
+BLOCKCHAIN_ENABLED=false
 ```
 
 ### 3) Start PostgreSQL and Redis
@@ -346,68 +359,78 @@ docker compose down -v     # also remove pg/redis volumes (destructive)
 
 ## ⚙️ Configuration
 
-The application uses environment variables for configuration. Copy `.env.example` to `.env` and adjust the values as needed.
+All environment variables are grouped and documented with `[REQUIRED]`, `[CONDITIONAL]`, and `[OPTIONAL]` notes, defaults, and examples in [`.env.example`](.env.example).
 
-### Environment Variables
+Copy [`.env.example`](.env.example) to `.env` (or `.env.local`, which takes precedence) and adjust values for your environment:
 
-| Variable                          | Description                                                              | Default                             |
-| :-------------------------------- | :----------------------------------------------------------------------- | :---------------------------------- |
-| `DATABASE_URL`                    | PostgreSQL connection string                                             | Required                            |
-| `PORT`                            | Server port                                                              | 3000                                |
-| `NODE_ENV`                        | Environment mode                                                         | development                         |
-| `FRONTEND_URL`                    | Frontend application URL for email links                                 | http://localhost:3000               |
-| `JWT_SECRET`                      | JWT signing secret                                                       | Required                            |
-| `JWT_REFRESH_SECRET`              | JWT refresh token secret                                                 | Required                            |
-| `JWT_ACCESS_EXPIRES_IN`           | Access token expiration                                                  | 15m                                 |
-| `JWT_REFRESH_EXPIRES_IN`          | Refresh token expiration                                                 | 7d                                  |
-| `BCRYPT_ROUNDS`                   | Password hashing rounds                                                  | 12                                  |
-| `PASSWORD_HISTORY_LIMIT`          | Password history limit                                                   | 5                                   |
-| `PASSWORD_MIN_LENGTH`             | Minimum password length                                                  | 8                                   |
-| `PASSWORD_REQUIRE_UPPERCASE`      | Require uppercase in password                                            | true                                |
-| `PASSWORD_REQUIRE_LOWERCASE`      | Require lowercase in password                                            | true                                |
-| `PASSWORD_REQUIRE_DIGIT`          | Require digit in password                                                | true                                |
-| `PASSWORD_REQUIRE_SPECIAL`        | Require special char in password                                         | true                                |
-| `PASSWORD_SPECIAL_CHARS`          | Allowed special characters                                               | !@#$%^&\*()\_+-=...                 |
-| `FRONTEND_URL`                    | Frontend application URL for email links                                 | http://localhost:3000               |
-| `RECAPTCHA_SECRET`                | Google reCAPTCHA v3 private key                                          | Required                            |
-| `CAPTCHA_THRESHOLD`               | Minimum reCAPTCHA score to pass                                          | 0.5                                 |
-| `BASE_URL`                        | Root URL of this API server                                              | http://localhost:3000               |
-| `API_URL`                         | Full API base URL for email links                                        | http://localhost:3000/api           |
-| `AVATAR_UPLOAD_DIR`               | Directory for user avatar uploads                                        | ./uploads/avatars                   |
-| `AVATAR_MAX_FILE_SIZE`            | Max avatar file size in bytes                                            | 5242880                             |
-| `CORS_ORIGINS`                    | Comma-separated allowed origins                                          | http://localhost:3000               |
-| `DEBUG_PII`                       | Enable PII debugging in auth logs                                        | false                               |
-| `EMAIL_VERIFICATION_EXPIRES_IN`   | Email verification token TTL                                             | 24h                                 |
-| `GOOGLE_CLIENT_ID`                | Google OAuth2 client ID                                                  | —                                   |
-| `GOOGLE_CLIENT_SECRET`            | Google OAuth2 client secret                                              | —                                   |
-| `GOOGLE_CALLBACK_URL`             | Google OAuth2 callback URL                                               | /api/auth/google/callback           |
-| `BLOCKCHAIN_ENABLED`              | Enable blockchain integration                                            | true                                |
-| `BLOCKCHAIN_NETWORK`              | Ethereum network                                                         | sepolia                             |
-| `BLOCKCHAIN_RPC_URL`              | Ethereum RPC endpoint (validated at boot)                                | —                                   |
-| `BLOCKCHAIN_CONTRACT_ADDRESS`     | Smart contract address (EIP-55 checksum validated at boot)               | —                                   |
-| `BLOCKCHAIN_PRIVATE_KEY`          | Wallet private key for signing (validated at boot)                       | —                                   |
-| `BACKUP_STORAGE_PATH`             | Directory for DB backup files                                            | ./backups                           |
-| `PG_DUMP_PATH`                    | Path to pg_dump binary                                                   | pg_dump                             |
-| `PSQL_PATH`                       | Path to psql binary                                                      | psql                                |
-| `PROPERTY_IMAGES_UPLOAD_DIR`      | Directory for property images                                            | ./uploads/properties                |
-| `PROPERTY_IMAGE_MAX_SIZE`         | Max property image size in bytes                                         | 10485760                            |
-| `PROPERTY_IMAGE_MAX_PER_PROPERTY` | Max images per property                                                  | 30                                  |
-| `GEOCODING_PROVIDER`              | Geocoding provider (nominatim/google)                                    | nominatim                           |
-| `NOMINATIM_BASE_URL`              | Nominatim API base URL                                                   | https://nominatim.openstreetmap.org |
-| `GEOCODING_USER_AGENT`            | User agent for geocoding requests                                        | PropChain-Backend/1.0               |
-| `GEOCODING_TIMEOUT_MS`            | Geocoding request timeout (ms)                                           | 5000                                |
-| `GOOGLE_GEOCODING_API_KEY`        | Google Geocoding API key (optional)                                      | —                                   |
-| `FRAUD_ALERT_RECIPIENTS`          | Comma-separated fraud alert emails                                       | —                                   |
-| `TRUSTED_DEVICE_TTL_DAYS`         | Lifetime of a remembered 2FA device, in days                             | 30                                  |
-| `LOGIN_MAX_ATTEMPTS`              | Failed login attempts within window before account lockout               | 5                                   |
-| `LOGIN_LOCKOUT_MINUTES`           | Account lockout window and duration in minutes                           | 30                                  |
-| `TRUST_PROXY`                     | Express `trust proxy` setting for honoring `X-Forwarded-For` in limits   | false                               |
-| `PGBOUNCER_ENABLED`               | Connect through PgBouncer (disables Prisma's built-in pool)              | false                               |
-| `PGBOUNCER_POOL_SIZE`             | Prisma connection pool size (`connection_limit`)                         | 10                                  |
-| `PGBOUNCER_POOL_TIMEOUT`          | Prisma pool timeout in ms (`pool_timeout`); PgBouncer-owned when enabled | 10000                               |
-| `CACHE_WARMING_ENABLED`           | Enable startup and periodic cache warming                                | true                                |
-| `CACHE_WARMING_INTERVAL`          | Interval between cache warming cycles (ms)                               | 1800000 (30 min)                    |
-| `TEST_DATABASE_URL`               | PostgreSQL URL for integration tests                                     | —                                   |
+```bash
+cp .env.example .env
+```
+
+### Core & Boot-Validated Environment Variables
+
+| Variable                          | Requirement | Description                                                              | Default                                       |
+| :-------------------------------- | :---------- | :----------------------------------------------------------------------- | :-------------------------------------------- |
+| `DATABASE_URL`                    | Required    | PostgreSQL connection string                                             | —                                             |
+| `JWT_SECRET`                      | Required    | JWT signing secret (`>= 32` chars)                                       | —                                             |
+| `JWT_REFRESH_SECRET`              | Required    | JWT refresh token secret (`>= 32` chars)                                 | —                                             |
+| `RECAPTCHA_SECRET`                | Conditional | Google reCAPTCHA secret (required at boot unless `CAPTCHA_BYPASS=true`)  | —                                             |
+| `CAPTCHA_BYPASS`                  | Optional    | Bypass reCAPTCHA verification (`true` for dev/test only)                 | `false`                                       |
+| `CAPTCHA_THRESHOLD`               | Optional    | Failed login attempts before CAPTCHA is required                         | `3`                                           |
+| `BLOCKCHAIN_ENABLED`              | Optional    | Enable on-chain recording (`true` validates RPC, contract, private key)  | `false` when unset (`true` in `.env.example`) |
+| `BLOCKCHAIN_NETWORK`              | Optional    | EVM network name                                                         | `sepolia`                                     |
+| `BLOCKCHAIN_RPC_URL`              | Conditional | Ethereum `http(s)` RPC endpoint (required if `BLOCKCHAIN_ENABLED=true`)  | —                                             |
+| `BLOCKCHAIN_CONTRACT_ADDRESS`     | Conditional | EIP-55 contract address (required if `BLOCKCHAIN_ENABLED=true`)          | —                                             |
+| `BLOCKCHAIN_PRIVATE_KEY`          | Conditional | `0x`-prefixed 32-byte key (required if `BLOCKCHAIN_ENABLED=true`)        | —                                             |
+| `SIGNED_URL_PROVIDER`             | Conditional | Document storage (`s3`, `gcs`, `azure`; required in `production`)        | —                                             |
+| `AUDIT_ARCHIVE_STORAGE`           | Conditional | Audit archive backend (`local` or `s3`; must not be `local` in prod)     | `local`                                       |
+| `PORT`                            | Optional    | Server port                                                              | `3000`                                        |
+| `NODE_ENV`                        | Optional    | Environment mode (`development`, `test`, `production`)                   | `development`                                 |
+| `BASE_URL`                        | Optional    | Public root URL of this API server                                       | `http://localhost:3000`                       |
+| `API_URL`                         | Optional    | Full API base URL for email links                                        | `http://localhost:3000/api`                   |
+| `FRONTEND_URL`                    | Optional    | Frontend application URL for email links                                 | `http://localhost:3000`                       |
+| `CORS_ORIGINS`                    | Optional    | Comma-separated allowed origins                                          | `http://localhost:3000`                       |
+| `TRUST_PROXY`                     | Optional    | Express `trust proxy` setting for `X-Forwarded-For` in rate limits       | `false` (unset)                               |
+| `JWT_ACCESS_EXPIRES_IN`           | Optional    | Access token expiration                                                  | `15m`                                         |
+| `JWT_REFRESH_EXPIRES_IN`          | Optional    | Refresh token expiration                                                 | `7d`                                          |
+| `BCRYPT_ROUNDS`                   | Optional    | Password hashing rounds                                                  | `12`                                          |
+| `PASSWORD_HISTORY_LIMIT`          | Optional    | Password history limit                                                   | `5`                                           |
+| `PASSWORD_MIN_LENGTH`             | Optional    | Minimum password length                                                  | `8`                                           |
+| `PASSWORD_REQUIRE_UPPERCASE`      | Optional    | Require uppercase in password                                            | `true`                                        |
+| `PASSWORD_REQUIRE_LOWERCASE`      | Optional    | Require lowercase in password                                            | `true`                                        |
+| `PASSWORD_REQUIRE_DIGIT`          | Optional    | Require digit in password                                                | `true`                                        |
+| `PASSWORD_REQUIRE_SPECIAL`        | Optional    | Require special char in password                                         | `true`                                        |
+| `PASSWORD_SPECIAL_CHARS`          | Optional    | Allowed special characters                                               | `!@#$%^&*()_+-=[]{}|;:",./<>?`                |
+| `AVATAR_UPLOAD_DIR`               | Optional    | Directory for user avatar uploads                                        | `./uploads/avatars`                           |
+| `AVATAR_MAX_FILE_SIZE`            | Optional    | Max avatar file size in bytes                                            | `5242880`                                     |
+| `DEBUG_PII`                       | Optional    | Enable PII debugging in auth logs                                        | `false`                                       |
+| `EMAIL_VERIFICATION_EXPIRES_IN`   | Optional    | Email verification token TTL                                             | `24h`                                         |
+| `GOOGLE_CLIENT_ID`                | Optional    | Google OAuth2 client ID                                                  | —                                             |
+| `GOOGLE_CLIENT_SECRET`            | Optional    | Google OAuth2 client secret                                              | —                                             |
+| `GOOGLE_CALLBACK_URL`             | Optional    | Google OAuth2 callback URL                                               | `/api/auth/google/callback`                   |
+| `BACKUP_STORAGE_PATH`             | Optional    | Directory for DB backup files                                            | `./backups`                                   |
+| `PG_DUMP_PATH`                    | Optional    | Path to `pg_dump` binary                                                 | `pg_dump`                                     |
+| `PSQL_PATH`                       | Optional    | Path to `psql` binary                                                    | `psql`                                        |
+| `PROPERTY_IMAGES_UPLOAD_DIR`      | Optional    | Directory for property images                                            | `./uploads/properties`                        |
+| `PROPERTY_IMAGE_MAX_SIZE`         | Optional    | Max property image size in bytes                                         | `10485760`                                    |
+| `PROPERTY_IMAGE_MAX_PER_PROPERTY` | Optional    | Max images per property                                                  | `30`                                          |
+| `GEOCODING_PROVIDER`              | Optional    | Geocoding provider (`nominatim` or `google`)                             | `nominatim`                                   |
+| `NOMINATIM_BASE_URL`              | Optional    | Nominatim API base URL                                                   | `https://nominatim.openstreetmap.org`         |
+| `GEOCODING_USER_AGENT`            | Optional    | User agent for geocoding requests                                        | `PropChain-Backend/1.0 (geocoding)`           |
+| `GEOCODING_TIMEOUT_MS`            | Optional    | Geocoding request timeout (ms)                                           | `5000`                                        |
+| `GOOGLE_GEOCODING_API_KEY`        | Conditional | Google Geocoding API key (auto-selects `google` provider when set)       | —                                             |
+| `FRAUD_ALERT_RECIPIENTS`          | Optional    | Comma-separated fraud alert emails                                       | —                                             |
+| `TRUSTED_DEVICE_TTL_DAYS`         | Optional    | Lifetime of a remembered 2FA device, in days                             | `30`                                          |
+| `LOGIN_MAX_ATTEMPTS`              | Optional    | Failed login attempts within window before account lockout               | `5`                                           |
+| `LOGIN_LOCKOUT_MINUTES`           | Optional    | Account lockout window and duration in minutes                           | `30`                                          |
+| `PGBOUNCER_ENABLED`               | Optional    | Connect through PgBouncer (disables Prisma's built-in pool)              | `false`                                       |
+| `PGBOUNCER_POOL_SIZE`             | Optional    | Prisma `connection_limit` / Docker PgBouncer `DEFAULT_POOL_SIZE`         | `10` (Prisma) / `20` (Docker)                 |
+| `PGBOUNCER_POOL_TIMEOUT`          | Optional    | Prisma pool timeout in ms (`pool_timeout`); PgBouncer-owned when enabled | `10000`                                       |
+| `CACHE_WARMING_ENABLED`           | Optional    | Enable startup and periodic cache warming                                | `true`                                        |
+| `CACHE_WARMING_INTERVAL`          | Optional    | Interval between cache warming cycles (ms)                               | `1800000` (30 min)                            |
+| `TEST_DATABASE_URL`               | Optional    | PostgreSQL URL for integration tests                                     | —                                             |
+
+See [`.env.example`](.env.example) for SMS (`TWILIO_*`, `AWS_*`), webhooks, archival/cleanup retention, tracing, Prometheus metrics (`METRICS_*`), and Docker Compose overrides.
 
 ## 🗄️ Database Setup
 
@@ -553,7 +576,7 @@ Status: ✅ imported by `AppModule` (directly or transitively) · ⚠️ code ex
 | --------------------- | ------------------------------------------------------------------------------- | ------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `admin`               | Admin back office: users, moderation, fraud, backups, archive, API keys, queues | `/admin/*`                            | ✅     | [README](src/admin/README.md)                                                                                                                     |
 | `analytics`           | Request/usage analytics + realtime dashboard feed (WS `/analytics`)             | `/analytics`, WS `/analytics`         | ✅     |                                                                                                                                                   |
-| `archive`             | Data archival strategy & restore                                                | via `/admin/archive/*`                | ✅     |                                                                                                                                                   |
+| `archive`             | Data archival strategy & restore                                                | via `/admin/archive/*`                | ✅     | [README](src/archive/README.md)                                                                                                                   |
 | `audit`               | Daily archive + prune of history tables (365 days)                              | (cron only)                           | ✅     | [README](src/audit/README.md)                                                                                                                     |
 | `auth`                | Login, JWT/refresh, API keys, MFA, rate limiting, RBAC                          | `/auth`, `/admin/rate-limits`         | ✅     | [Auth & Users](docs/Auth_and_User_APIs.md), [Rate limiting](#-rate-limiting--auth-throttling), [Login rate limiting](docs/LOGIN_RATE_LIMITING.md), [RBAC matrix](docs/RBAC_Permission_Matrix.md)     |
 | `backup`              | `pg_dump` backups, schedule, retention, restore                                 | via `/admin/backups/*`                | ✅     | [README](src/backup/README.md)                                                                                                                    |
