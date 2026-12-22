@@ -1,5 +1,5 @@
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe, BadRequestException } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
@@ -15,6 +15,10 @@ import { createSecurityHeadersMiddleware } from './config/security-headers';
 import { validateEnvironment } from './utils/validate-env';
 // Issue #914 – Structured JSON logging in production, pretty-print in dev
 import { AppLogger } from './common/logger';
+import {
+  createStrictValidationPipe,
+  flattenValidationErrors,
+} from './common/pipes/validation.config';
 import { TraceInterceptor } from './tracing/trace.interceptor';
 // Issue #964 – exception filters are registered globally via APP_FILTER
 // providers in AppModule. We deliberately do NOT call useGlobalFilters here
@@ -110,15 +114,12 @@ async function bootstrap() {
     },
   );
 
+  // Issue #1718 – Hardened global ValidationPipe (whitelist, forbidNonWhitelisted,
+  // forbidUnknownValues, redacted target/value, recursive nested error extraction).
   app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      transform: true,
-      forbidNonWhitelisted: true,
+    createStrictValidationPipe({
       exceptionFactory: (errors) => {
-        const messages = (errors ?? []).flatMap((err) =>
-          Object.values((err as { constraints?: Record<string, string> }).constraints ?? {}),
-        );
+        const messages = flattenValidationErrors(errors);
         const langCtx = getRequestLanguageContext();
         const translated = messages.map((message) =>
           i18n.translate(message, {
